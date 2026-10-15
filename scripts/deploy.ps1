@@ -50,7 +50,7 @@
 
 .NOTES
     Author: Azure SRE Agent Demo Lab
-    Prerequisites: Azure CLI, Bicep CLI
+    Prerequisites: Azure CLI, Bicep CLI, kubectl, kubelogin
 #>
 
 [CmdletBinding()]
@@ -693,6 +693,17 @@ if ($bicepVersion -lt $minimumBicepVersion) {
 
 Write-Host "  ✅ Bicep CLI version: $bicepVersion" -ForegroundColor Green
 
+# Check Kubernetes client tools
+$missingKubernetesTools = @('kubectl', 'kubelogin') | Where-Object {
+    -not (Get-Command $_ -ErrorAction SilentlyContinue)
+}
+if ($missingKubernetesTools.Count -gt 0) {
+    Write-Error "Missing Kubernetes tools: $($missingKubernetesTools -join ', '). Run 'az aks install-cli', ensure the installed tools are on PATH, then retry."
+    exit 1
+}
+
+Write-Host "  ✅ Kubernetes tools: kubectl, kubelogin" -ForegroundColor Green
+
 # Check login status
 Write-Host "`n🔐 Checking Azure authentication..." -ForegroundColor Yellow
 $account = az account show --output json 2>$null | ConvertFrom-Json
@@ -716,6 +727,31 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "  ✅ Subscription context is valid for ARM deployments" -ForegroundColor Green
 
 Write-Host "  📋 Subscription: $($account.name) ($($account.id))" -ForegroundColor Green
+
+$currentUserPrincipalId = ''
+if (-not $SkipRbac -and $account.user.type -ieq 'user') {
+    Write-Host "`n👤 Validating Microsoft Graph user access..." -ForegroundColor Yellow
+    $signedInUserOutput = az ad signed-in-user show --output json 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error @"
+Unable to resolve the signed-in user through Microsoft Graph.
+
+Refresh authentication and retry:
+  az account clear
+  az login --use-device-code
+"@
+        exit 1
+    }
+
+    $signedInUser = $signedInUserOutput | ConvertFrom-Json
+    $currentUserPrincipalId = $signedInUser.id
+    if ([string]::IsNullOrWhiteSpace($currentUserPrincipalId)) {
+        Write-Error 'Microsoft Graph returned no object ID for the signed-in user.'
+        exit 1
+    }
+
+    Write-Host "  ✅ Microsoft Graph user: $($signedInUser.displayName) ($currentUserPrincipalId)" -ForegroundColor Green
+}
 
 Write-Host "`n🧩 Checking provider registration..." -ForegroundColor Yellow
 $networkFeature = 'AllowBringYourOwnPublicIpAddress'
@@ -1043,6 +1079,10 @@ if (-not $SkipRbac) {
     if (Test-Path $rbacScript) {
         $rbacParams = @{
             ResourceGroupName = $resourceGroupName
+        }
+
+        if ($currentUserPrincipalId) {
+            $rbacParams.CurrentUserPrincipalId = $currentUserPrincipalId
         }
 
         if ($sreAgentManagedIdentityPrincipalId) {
