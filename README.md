@@ -22,9 +22,8 @@ A fully automated Azure environment for demonstrating **Azure SRE Agent** capabi
 - Azure subscription with Owner/Contributor access
 - Access to a [supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions)
 - [Azure CLI](https://docs.microsoft.com/cli/azure/install-azure-cli) with Bicep CLI 0.32.4 or later
-- [VS Code](https://code.visualstudio.com/) with [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers) (optional but recommended)
-
 - `kubectl` and `kubelogin` (`az aks install-cli`)
+- [VS Code](https://code.visualstudio.com/) with [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers) (optional but recommended)
 
 ![Menu](media/menu.png)
 
@@ -174,7 +173,7 @@ deployment is considered ready.
 | `.\scripts\destroy.ps1 -ResourceGroupName <rg>` | Tear down all infrastructure |
 
 **Deploy script parameters:**
-- `-Location`: [Supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions) - Default: `eastus2`
+- `-Location`: [Supported Azure SRE Agent regions](https://learn.microsoft.com/azure/sre-agent/supported-regions) - Default: `eastus2`
 - `-WorkloadName`: Resource prefix - Default: `srelab`
 - `-SystemNodeVmSize` / `-UserNodeVmSize`: AKS node VM sizes - Default: `Standard_D2s_v5`
 - `-SystemNodeCount` / `-UserNodeCount`: Initial AKS node counts - Defaults: `2` / `3`
