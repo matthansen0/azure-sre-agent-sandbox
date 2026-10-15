@@ -717,6 +717,69 @@ Write-Host "  ✅ Subscription context is valid for ARM deployments" -Foreground
 
 Write-Host "  📋 Subscription: $($account.name) ($($account.id))" -ForegroundColor Green
 
+Write-Host "`n🧩 Checking provider registration..." -ForegroundColor Yellow
+$networkFeature = 'AllowBringYourOwnPublicIpAddress'
+$networkFeatureState = ''
+for ($attempt = 1; $attempt -le 3 -and $networkFeatureState -ne 'Registered'; $attempt++) {
+    $networkFeatureState = az feature show `
+        --namespace Microsoft.Network `
+        --name $networkFeature `
+        --query properties.state `
+        --output tsv 2>$null
+    if ($networkFeatureState -ne 'Registered' -and $attempt -lt 3) {
+        Start-Sleep -Seconds 2
+    }
+}
+if ($networkFeatureState -ne 'Registered') {
+    Write-Host "  Registering Microsoft.Network/$networkFeature..." -ForegroundColor Yellow
+    $registrationOutput = az feature register `
+        --namespace Microsoft.Network `
+        --name $networkFeature `
+        --query properties.state `
+        --output tsv `
+        --only-show-errors 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        $networkFeatureState = ($registrationOutput | Out-String).Trim()
+    }
+    else {
+        # The feature API can briefly return FeatureNotFound after registration.
+        $networkFeatureState = az feature show `
+            --namespace Microsoft.Network `
+            --name $networkFeature `
+            --query properties.state `
+            --output tsv 2>$null
+    }
+    if ($networkFeatureState -ne 'Registered') {
+        throw "Failed to register subscription feature 'Microsoft.Network/$networkFeature'. Run 'az feature register --namespace Microsoft.Network --name $networkFeature', then retry."
+    }
+
+    az provider register --namespace Microsoft.Network --wait --only-show-errors | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Failed to propagate Microsoft.Network feature registration.'
+    }
+}
+Write-Host "  ✅ Microsoft.Network/$networkFeature is registered" -ForegroundColor Green
+
+foreach ($providerNamespace in @('Microsoft.Network', 'Microsoft.Compute', 'Microsoft.ContainerService')) {
+    $registrationState = az provider show `
+        --namespace $providerNamespace `
+        --subscription $account.id `
+        --query registrationState `
+        --output tsv 2>$null
+    if ($registrationState -ne 'Registered') {
+        Write-Host "  Registering $providerNamespace..." -ForegroundColor Yellow
+        az provider register `
+            --namespace $providerNamespace `
+            --subscription $account.id `
+            --wait `
+            --only-show-errors | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to register resource provider '$providerNamespace'."
+        }
+    }
+    Write-Host "  ✅ $providerNamespace is registered" -ForegroundColor Green
+}
+
 Write-Host "`n🧮 Checking AKS compute availability and quota..." -ForegroundColor Yellow
 $nodeCounts = @{}
 $nodeCounts[$SystemNodeVmSize] = $SystemNodeCount
