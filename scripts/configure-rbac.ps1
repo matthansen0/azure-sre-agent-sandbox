@@ -294,7 +294,10 @@ if ($SreAgentPrincipalId) {
 }
 
 # 4. Grafana roles (if Grafana is deployed)
-$grafanaJson = az grafana list --resource-group $ResourceGroupName --output json 2>$null
+$grafanaJson = az resource list `
+    --resource-group $ResourceGroupName `
+    --resource-type 'Microsoft.Dashboard/grafana' `
+    --output json 2>$null
 $grafana = $null
 if ($grafanaJson -and $grafanaJson -match '^\s*\[') {
     try {
