@@ -15,6 +15,18 @@
 .PARAMETER WorkloadName
     Name prefix for resources. Default: srelab
 
+.PARAMETER SystemNodeVmSize
+    VM size for the AKS system node pool. Default: Standard_D2s_v5
+
+.PARAMETER UserNodeVmSize
+    VM size for the AKS workload node pool. Default: Standard_D2s_v5
+
+.PARAMETER SystemNodeCount
+    Initial AKS system node count. Default: 2
+
+.PARAMETER UserNodeCount
+    Initial AKS workload node count. Default: 3
+
 .PARAMETER SkipRbac
     Skip RBAC role assignments (useful if subscription policies block them)
 
@@ -73,6 +85,22 @@ param(
     [Parameter()]
     [ValidateLength(3, 10)]
     [string]$WorkloadName = 'srelab',
+
+    [Parameter()]
+    [ValidateSet('Standard_D2s_v5', 'Standard_D4s_v5', 'Standard_D2as_v5', 'Standard_D4as_v5')]
+    [string]$SystemNodeVmSize = 'Standard_D2s_v5',
+
+    [Parameter()]
+    [ValidateSet('Standard_D2s_v5', 'Standard_D4s_v5', 'Standard_D2as_v5', 'Standard_D4as_v5')]
+    [string]$UserNodeVmSize = 'Standard_D2s_v5',
+
+    [Parameter()]
+    [ValidateRange(1, 5)]
+    [int]$SystemNodeCount = 2,
+
+    [Parameter()]
+    [ValidateRange(1, 10)]
+    [int]$UserNodeCount = 3,
 
     [Parameter()]
     [switch]$SkipRbac,
@@ -502,6 +530,112 @@ function Get-SreAgentProviderStatus {
     }
 }
 
+function Assert-AksComputeCapacity {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$SubscriptionId,
+
+        [Parameter(Mandatory)]
+        [string]$Location,
+
+        [Parameter(Mandatory)]
+        [hashtable]$NodeCounts
+    )
+
+    $usageOutput = az vm list-usage --location $Location --subscription $SubscriptionId --output json 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to check compute quota in '$Location': $($usageOutput | Out-String)"
+    }
+
+    $usage = $usageOutput | ConvertFrom-Json
+    $requiredByFamily = @{}
+    $requiredRegionalCores = 0
+
+    $accessToken = az account get-access-token `
+        --resource https://management.azure.com/ `
+        --subscription $SubscriptionId `
+        --query accessToken `
+        --output tsv 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to acquire an Azure Resource Manager token: $($accessToken | Out-String)"
+    }
+
+    $filter = "location eq '$Location'"
+    $skuUri = "https://management.azure.com/subscriptions/$SubscriptionId/providers/Microsoft.Compute/skus?api-version=2021-07-01&`$filter=$([Uri]::EscapeDataString($filter))"
+    $skuItems = [System.Collections.Generic.List[object]]::new()
+    $headers = @{ Authorization = "Bearer $accessToken" }
+    do {
+        try {
+            $response = Invoke-RestMethod -Uri $skuUri -Headers $headers -Method Get -ErrorAction Stop
+        }
+        catch {
+            throw "Unable to check VM size availability in '$Location': $($_.Exception.Message)"
+        }
+        if ($response.value) {
+            $skuItems.AddRange([object[]]$response.value)
+        }
+        $skuUri = if ($response.PSObject.Properties['nextLink'] -and $response.nextLink) { $response.nextLink } else { $null }
+    } while ($skuUri)
+
+    foreach ($vmSize in $NodeCounts.Keys) {
+        $sku = @($skuItems | Where-Object {
+                $_.resourceType -eq 'virtualMachines' -and $_.name -eq $vmSize
+            } | Select-Object -First 1)
+        if (-not $sku) {
+            throw "VM size '$vmSize' is not offered in region '$Location'."
+        }
+
+        $regionalRestriction = @($sku.restrictions | Where-Object {
+                if ($_.type -ne 'Location') { return $false }
+                $restrictedLocations = if ($_.restrictionInfo.locations) {
+                    @($_.restrictionInfo.locations)
+                }
+                elseif ($_.values) {
+                    @($_.values)
+                }
+                else {
+                    @()
+                }
+                return $restrictedLocations.Count -eq 0 -or $restrictedLocations -contains $Location
+            } | Select-Object -First 1)
+        if ($regionalRestriction) {
+            throw "VM size '$vmSize' is restricted for this subscription in region '$Location' ($($regionalRestriction.reasonCode))."
+        }
+
+        $vCpuCapability = $sku.capabilities | Where-Object name -in @('vCPUsAvailable', 'vCPUs') | Select-Object -First 1
+        if (-not $sku.family -or -not $vCpuCapability) {
+            throw "Azure did not return quota metadata for VM size '$vmSize' in region '$Location'."
+        }
+
+        $requiredCores = [int]$vCpuCapability.value * [int]$NodeCounts[$vmSize]
+        $requiredRegionalCores += $requiredCores
+        if (-not $requiredByFamily.ContainsKey($sku.family)) {
+            $requiredByFamily[$sku.family] = 0
+        }
+        $requiredByFamily[$sku.family] += $requiredCores
+
+        Write-Host "  ✅ $vmSize is enabled in $Location ($requiredCores initial vCPUs)" -ForegroundColor Green
+    }
+
+    $regionalUsage = $usage | Where-Object { $_.name.value -eq 'cores' } | Select-Object -First 1
+    if (-not $regionalUsage -or ($regionalUsage.limit - $regionalUsage.currentValue) -lt $requiredRegionalCores) {
+        $remaining = if ($regionalUsage) { $regionalUsage.limit - $regionalUsage.currentValue } else { 'unknown' }
+        throw "Insufficient total regional vCPU quota in '$Location': $requiredRegionalCores required, $remaining available."
+    }
+
+    foreach ($family in $requiredByFamily.Keys) {
+        $familyUsage = $usage | Where-Object { $_.name.value -eq $family } | Select-Object -First 1
+        $required = $requiredByFamily[$family]
+        if (-not $familyUsage -or ($familyUsage.limit - $familyUsage.currentValue) -lt $required) {
+            $remaining = if ($familyUsage) { $familyUsage.limit - $familyUsage.currentValue } else { 'unknown' }
+            throw "Insufficient '$family' vCPU quota in '$Location': $required required, $remaining available."
+        }
+    }
+
+    Write-Host "  ✅ Compute quota is sufficient for $requiredRegionalCores initial AKS vCPUs" -ForegroundColor Green
+}
+
 # Banner
 Write-Host @"
 
@@ -583,6 +717,17 @@ Write-Host "  ✅ Subscription context is valid for ARM deployments" -Foreground
 
 Write-Host "  📋 Subscription: $($account.name) ($($account.id))" -ForegroundColor Green
 
+Write-Host "`n🧮 Checking AKS compute availability and quota..." -ForegroundColor Yellow
+$nodeCounts = @{}
+$nodeCounts[$SystemNodeVmSize] = $SystemNodeCount
+if ($nodeCounts.ContainsKey($UserNodeVmSize)) {
+    $nodeCounts[$UserNodeVmSize] += $UserNodeCount
+}
+else {
+    $nodeCounts[$UserNodeVmSize] = $UserNodeCount
+}
+Assert-AksComputeCapacity -SubscriptionId $account.id -Location $Location -NodeCounts $nodeCounts
+
 $deploySreAgent = -not $SkipSreAgent
 $sreAgentSkipReason = ''
 
@@ -652,7 +797,7 @@ if ($WhatIf) {
     $whatIfOutput = az deployment sub what-if `
         --location $Location `
         --template-file $bicepFile `
-        --parameters $parametersFile location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue `
+        --parameters $parametersFile location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue systemNodeVmSize=$SystemNodeVmSize userNodeVmSize=$UserNodeVmSize systemNodeCount=$SystemNodeCount userNodeCount=$UserNodeCount `
         --name $deploymentName 2>&1 | Out-String
 
     if ($LASTEXITCODE -ne 0) {
@@ -684,7 +829,7 @@ try {
         "az deployment sub create",
         "--location $Location",
         "--template-file `"$bicepFile`"",
-        "--parameters `"$parametersFile`" location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue",
+        "--parameters `"$parametersFile`" location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue systemNodeVmSize=$SystemNodeVmSize userNodeVmSize=$UserNodeVmSize systemNodeCount=$SystemNodeCount userNodeCount=$UserNodeCount",
         "--name $deploymentName",
         $azLoggingArgument,
         "--output json"

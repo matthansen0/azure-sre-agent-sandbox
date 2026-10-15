@@ -36,6 +36,9 @@ az login --use-device-code
 .\scripts\deploy.ps1 -Location eastus2 -Yes
 ```
 
+The deployment preflight verifies that the configured AKS VM sizes are enabled
+in the selected region and that the subscription has sufficient vCPU quota.
+
 The standard deployment includes the Azure Monitor automation profile: four
 one-minute log alerts, the default action group, and scheduled SRE Agent health
 and audit tasks.
@@ -171,6 +174,8 @@ deployment is considered ready.
 **Deploy script parameters:**
 - `-Location`: [Supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions) - Default: `eastus2`
 - `-WorkloadName`: Resource prefix - Default: `srelab`
+- `-SystemNodeVmSize` / `-UserNodeVmSize`: AKS node VM sizes - Default: `Standard_D2s_v5`
+- `-SystemNodeCount` / `-UserNodeCount`: Initial AKS node counts - Defaults: `2` / `3`
 - `-SkipRbac`: Skip RBAC assignments if subscription policies block them
 - `-WhatIf`: Preview deployment without making changes
 - `-VerboseLogging`: Stream Azure CLI debug output during deployment
