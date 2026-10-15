@@ -24,11 +24,17 @@
 .PARAMETER WhatIf
     Show what would be deployed without making changes
 
+.PARAMETER VerboseLogging
+    Stream Azure CLI debug output during the infrastructure deployment
+
 .EXAMPLE
     .\deploy.ps1 -Location eastus2
 
 .EXAMPLE
     .\deploy.ps1 -Location eastus2 -WhatIf
+
+.EXAMPLE
+    .\deploy.ps1 -Location eastus2 -VerboseLogging
 
 .NOTES
     Author: Azure SRE Agent Demo Lab
@@ -78,6 +84,9 @@ param(
     [switch]$WhatIf,
 
     [Parameter()]
+    [switch]$VerboseLogging,
+
+    [Parameter()]
     [switch]$Yes
 )
 
@@ -107,11 +116,20 @@ function Invoke-AzCliJson {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$Command
+        [string]$Command,
+
+        [Parameter()]
+        [switch]$StreamOutput
     )
 
     # Run command and capture all output
-    $raw = Invoke-Expression $Command 2>&1 | Out-String
+    $output = Invoke-Expression $Command 2>&1 | ForEach-Object {
+        if ($StreamOutput) {
+            Write-Host $_
+        }
+        $_
+    }
+    $raw = $output | Out-String
     $exitCode = $LASTEXITCODE
 
     if ($exitCode -ne 0) {
@@ -654,27 +672,41 @@ if ($WhatIf) {
 # Deploy
 Write-Host "`n🚀 Starting deployment..." -ForegroundColor Yellow
 Write-Host "  This will take approximately 15-25 minutes." -ForegroundColor Gray
+if ($VerboseLogging) {
+    Write-Host "  Verbose Azure CLI logging enabled." -ForegroundColor Gray
+}
 
 $startTime = Get-Date
 
 try {
+    $azLoggingArgument = if ($VerboseLogging) { '--debug' } else { '--only-show-errors' }
     $createCmd = @(
         "az deployment sub create",
         "--location $Location",
         "--template-file `"$bicepFile`"",
         "--parameters `"$parametersFile`" location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue",
         "--name $deploymentName",
-        "--only-show-errors",
+        $azLoggingArgument,
         "--output json"
     ) -join ' '
 
     $deployment = $null
+    $showCmd = "az deployment sub show --name $deploymentName --output json"
     for ($attempt = 1; $attempt -le 2; $attempt++) {
-        $create = Invoke-AzCliJson -Command $createCmd
+        $create = Invoke-AzCliJson -Command $createCmd -StreamOutput:$VerboseLogging
 
-        if ($create.ExitCode -eq 0 -and $create.Json) {
-            $deployment = $create.Json
-            break
+        if ($create.ExitCode -eq 0) {
+            if ($create.Json) {
+                $deployment = $create.Json
+                break
+            }
+
+            # Debug output can surround the JSON, so retrieve a clean result.
+            $show = Invoke-AzCliJson -Command $showCmd
+            if ($show.ExitCode -eq 0 -and $show.Json) {
+                $deployment = $show.Json
+                break
+            }
         }
 
         Write-Host "`nAzure CLI deployment command failed." -ForegroundColor Red
@@ -683,7 +715,6 @@ try {
         }
 
         # Best-effort: if a deployment record exists, pull structured error details.
-        $showCmd = "az deployment sub show --name $deploymentName --output json"
         $show = Invoke-AzCliJson -Command $showCmd
         if ($show.ExitCode -eq 0 -and $show.Json) {
             $state = $show.Json.properties.provisioningState

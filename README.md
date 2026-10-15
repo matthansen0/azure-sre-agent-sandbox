@@ -173,6 +173,7 @@ deployment is considered ready.
 - `-WorkloadName`: Resource prefix - Default: `srelab`
 - `-SkipRbac`: Skip RBAC assignments if subscription policies block them
 - `-WhatIf`: Preview deployment without making changes
+- `-VerboseLogging`: Stream Azure CLI debug output during deployment
 - `-Yes`: Skip confirmation prompts (non-interactive mode)
 
 The credential-free Microsoft Learn MCP connector is enabled automatically.
