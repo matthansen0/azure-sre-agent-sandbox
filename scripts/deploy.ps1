@@ -10,7 +10,7 @@
 
 .PARAMETER Location
     Azure region for deployment. Must be an SRE Agent supported region.
-    Valid values: eastus2, swedencentral, australiaeast
+    See https://learn.microsoft.com/azure/sre-agent/supported-regions
 
 .PARAMETER WorkloadName
     Name prefix for resources. Default: srelab
@@ -38,7 +38,30 @@
 [CmdletBinding()]
 param(
     [Parameter()]
-    [ValidateSet('eastus2', 'swedencentral', 'australiaeast')]
+    [ValidateSet(
+        'australiaeast',
+        'brazilsouth',
+        'canadacentral',
+        'centralindia',
+        'centralus',
+        'eastasia',
+        'eastus2',
+        'francecentral',
+        'italynorth',
+        'japaneast',
+        'japanwest',
+        'koreacentral',
+        'northcentralus',
+        'southafricanorth',
+        'southindia',
+        'southeastasia',
+        'spaincentral',
+        'swedencentral',
+        'uksouth',
+        'westcentralus',
+        'westus2',
+        'westus3'
+    )]
     [string]$Location = 'eastus2',
 
     [Parameter()]
@@ -491,14 +514,32 @@ catch {
 }
 
 # Check Bicep
-try {
-    $bicepVersion = az bicep version 2>&1
-    Write-Host "  ✅ Bicep: $bicepVersion" -ForegroundColor Green
-}
-catch {
+$bicepVersionOutput = az bicep version 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) {
     Write-Host "  ⚠️  Bicep not found, installing..." -ForegroundColor Yellow
     az bicep install
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to install Bicep CLI. Run 'az bicep install' and retry."
+        exit 1
+    }
+    $bicepVersionOutput = az bicep version 2>&1 | Out-String
 }
+
+# deployer() support is required by the SRE Agent module.
+$minimumBicepVersion = [version]'0.32.4'
+$bicepVersionMatch = [regex]::Match($bicepVersionOutput, 'Bicep CLI version (?<version>\d+\.\d+\.\d+)')
+if (-not $bicepVersionMatch.Success) {
+    Write-Error "Unable to determine the Bicep CLI version. Run 'az bicep upgrade' and retry."
+    exit 1
+}
+
+$bicepVersion = [version]$bicepVersionMatch.Groups['version'].Value
+if ($bicepVersion -lt $minimumBicepVersion) {
+    Write-Error "Bicep CLI $minimumBicepVersion or later is required (installed: $bicepVersion). Run 'az bicep upgrade' and retry."
+    exit 1
+}
+
+Write-Host "  ✅ Bicep CLI version: $bicepVersion" -ForegroundColor Green
 
 # Check login status
 Write-Host "`n🔐 Checking Azure authentication..." -ForegroundColor Yellow

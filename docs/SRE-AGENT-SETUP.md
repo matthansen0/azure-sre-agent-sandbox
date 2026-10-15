@@ -17,7 +17,7 @@ Azure SRE Agent (Preview) is an AI-powered site reliability engineering automati
 Before creating an SRE Agent, ensure you have:
 
 - ✅ Deployed the demo lab infrastructure (`scripts/deploy.ps1`)
-- ✅ Access to a supported Azure region (East US 2, Sweden Central, Australia East)
+- ✅ Access to a [supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions)
 - ✅ `Microsoft.Authorization/roleAssignments/write` permission
 - ✅ Firewall allows access to `*.azuresre.ai`
 
@@ -45,7 +45,7 @@ You can also create the agent manually:
    - **Subscription**: Select your subscription
    - **Resource Group**: Create new or use existing (separate from demo resources)
    - **Name**: `sre-agent-demo` (or your preferred name)
-   - **Region**: Must match one of: `East US 2`, `Sweden Central`, `Australia East`
+   - **Region**: Select a [supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions) available to your subscription
 
 5. Click **Review + Create**, then **Create**
 

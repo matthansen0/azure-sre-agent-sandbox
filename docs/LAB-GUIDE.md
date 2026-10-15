@@ -26,7 +26,7 @@ A step-by-step walkthrough for deploying the demo environment, exploring the hea
 Before starting, make sure you have:
 
 - [ ] Azure subscription with Owner or Contributor access
-- [ ] Access to a supported SRE Agent region: **East US 2**, **Sweden Central**, or **Australia East**
+- [ ] Access to a [supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions)
 - [ ] VS Code with the [Dev Containers](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers) extension (recommended), or Azure CLI + kubectl installed locally
 - [ ] Firewall allows access to `*.azuresre.ai`
 
@@ -476,7 +476,7 @@ This deletes the resource group and everything in it (AKS, ACR, Key Vault, SRE A
 - **Wait 30–60 seconds** after applying a break scenario before asking SRE Agent — give the failure time to manifest
 - **Start with open-ended prompts** — SRE Agent's investigation is more impressive when it discovers the issue rather than being told what to look for
 - **Check pod events** if you want to verify what's happening before asking SRE Agent: `kubectl describe pod <pod-name> -n pets`
-- **Deployment stuck?** Make sure you're in a supported region (eastus2, swedencentral, australiaeast)
+- **Deployment stuck?** Check that the selected region is [supported by Azure SRE Agent](https://learn.microsoft.com/azure/sre-agent/supported-regions) and available to your subscription
 - **SRE Agent not responding?** Verify firewall allows `*.azuresre.ai` and that you have the SRE Agent Standard User or Admin role
 
 ---

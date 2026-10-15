@@ -17,11 +17,30 @@ targetScope = 'subscription'
 @maxLength(10)
 param workloadName string = 'srelab'
 
-@description('Azure region for deployment. Must be a region supporting SRE Agent (East US 2, Sweden Central, Australia East)')
+@description('Azure region for deployment. Must be a region supporting SRE Agent')
 @allowed([
-  'eastus2'
-  'swedencentral'
   'australiaeast'
+  'brazilsouth'
+  'canadacentral'
+  'centralindia'
+  'centralus'
+  'eastasia'
+  'eastus2'
+  'francecentral'
+  'italynorth'
+  'japaneast'
+  'japanwest'
+  'koreacentral'
+  'northcentralus'
+  'southafricanorth'
+  'southindia'
+  'southeastasia'
+  'spaincentral'
+  'swedencentral'
+  'uksouth'
+  'westcentralus'
+  'westus2'
+  'westus3'
 ])
 param location string = 'eastus2'
 

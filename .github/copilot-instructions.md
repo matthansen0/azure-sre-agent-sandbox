@@ -44,7 +44,7 @@ The app uses in-cluster MongoDB and RabbitMQ with Azure Managed Disk storage.
 
 Azure SRE Agent is a Preview feature that provides AI-powered site reliability engineering automation:
 
-- **Supported Regions**: East US 2, Sweden Central, Australia East
+- **Supported Regions**: See https://learn.microsoft.com/azure/sre-agent/supported-regions
 - **Firewall Requirement**: Allow `*.azuresre.ai`
 - **RBAC Roles**: SRE Agent Admin, Standard User, Reader
 - **Key Feature**: Natural language diagnosis and remediation
@@ -130,7 +130,7 @@ kubectl apply -f k8s/base/application.yaml
 
 ## Important Constraints
 
-1. **SRE Agent Regions**: Only deploy to eastus2, swedencentral, or australiaeast
+1. **SRE Agent Regions**: Only deploy to a location allowed by `scripts/deploy.ps1`; verify current availability at https://learn.microsoft.com/azure/sre-agent/supported-regions
 2. **AKS Networking**: Must NOT be private cluster for SRE Agent access
 3. **Authentication**: Use device code auth in dev containers (`az login --use-device-code`)
 4. **RBAC**: Some role assignments may fail due to subscription policies - use scripts
