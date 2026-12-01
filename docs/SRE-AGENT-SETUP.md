@@ -382,7 +382,7 @@ enforce them.
 | **daily-health-check** | Scheduled task that runs cluster-health-monitor daily at 08:00 UTC |
 | **daily-rbac-cost-network-audit** | Read-only governance audit daily at 08:30 UTC |
 | **hourly-automation-health** | Read-only AKS and Azure Monitor health check every hour |
-| **AKS Pod Failure Handler** | Enabled P1/P2 `Pet Store` response plan routed to incident-handler in Review mode |
+| **AKS Pod Failure Handler** | Enabled Sev1/Sev2 `Pet Store` response plan routed to incident-handler in Review mode |
 
 ### Post-Configuration: Authorize Outlook
 
@@ -398,7 +398,7 @@ The Outlook connector enables the `SendOutlookEmail` tool so agents can email yo
 The standard configuration connects Azure Monitor as the incident platform and
 creates `AKS Pod Failure Handler` automatically. In the SRE Agent portal, open
 **Builder** → **Incident response plans** and verify that the plan is **On**, uses
-`incident-handler`, matches P1/P2 alerts containing `Pet Store`, and runs in
+`incident-handler`, matches Sev1/Sev2 alerts containing `Pet Store`, and runs in
 **Review** mode.
 
 ### Partial Re-runs
