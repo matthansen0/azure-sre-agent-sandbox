@@ -13,6 +13,13 @@ evidence and restores the healthy state, run:
 
 The command writes redacted JSON and Markdown reports. It exits nonzero when
 the fault is not observed, cleanup fails, or final validation is unhealthy.
+It removes scenario-only deployments and network policies before reapplying
+the baseline. If a scenario-only resource already exists, the runner stops
+before applying the scenario so it does not overwrite or delete that resource.
+It uses the AKS cluster in the supplied resource group and checks the intended
+fault rather than treating unrelated Kubernetes warnings as proof. For example,
+high CPU requires a Metrics Server sample of at least 500 millicores and the
+probe scenario requires a kubelet restart due to a failed liveness probe.
 
 | Scenario | File | What Breaks | SRE Agent Diagnosis |
 |----------|------|-------------|---------------------|

@@ -82,7 +82,7 @@ After deployment, `deploy.ps1` automatically configures the SRE Agent with:
 
 - **Knowledge base** — Runbooks for each failure category (pod failures, networking, dependencies, resource exhaustion) plus app architecture and incident report templates
 - **Custom agents** — `incident-handler` (alert investigation), `cluster-health-monitor` (proactive checks), and optionally `code-analyzer` (GitHub source code RCA)
-- **Connectors** — Azure Monitor and Outlook, plus optional GitHub MCP source-code search
+- **Connectors** — Azure Monitor and Microsoft Learn MCP, with optional Outlook email and GitHub MCP source-code search
 - **Scheduled tasks** — daily health, daily RBAC/cost/network audit, and hourly automation-health checks
 - **Incident response** — Azure Monitor platform with an enabled Review-mode AKS response plan
 

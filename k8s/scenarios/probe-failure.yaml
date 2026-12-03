@@ -38,7 +38,7 @@ spec:
         nodepool-type: user
       containers:
         - name: unhealthy-app
-          image: mcr.microsoft.com/mirror/docker/library/nginx:alpine
+          image: docker.io/library/nginx:1.28.2-alpine
           ports:
             - containerPort: 80
           resources:

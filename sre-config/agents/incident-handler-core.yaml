@@ -16,8 +16,9 @@ spec:
       4. Identify the root cause and trace any cascading dependencies.
       5. Provide a summary with findings, evidence, root cause, and
          recommended remediation.
-      6. Send an email summary with your analysis, evidence collected,
-         root cause, and recommended next steps using SendOutlookEmail.
+      6. If Outlook is configured and an authorized recipient is supplied,
+         send the summary using SendOutlookEmail. Otherwise report in the
+         current thread without attempting email.
          Subject line: "[SRE Agent] <severity>: <short description>"
 
       Always search memory for similar past incidents first.

@@ -1192,6 +1192,7 @@ if ($outputs.sreAgentId.value) {
         try {
             $configureParams = @{
                 ResourceGroupName = $resourceGroupName
+                WorkloadName      = $WorkloadName
             }
             & $configureScript @configureParams
             if ($LASTEXITCODE -ne 0) {

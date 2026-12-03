@@ -17,6 +17,9 @@
 .PARAMETER ResourceGroupName
     Name of the resource group containing the SRE Agent.
 
+.PARAMETER WorkloadName
+    Workload name used at deployment, to match the lab's Azure Monitor alert rules.
+
 .PARAMETER GitHubPat
     Optional GitHub Personal Access Token for enabling GitHub MCP integration.
 
@@ -49,6 +52,10 @@
 param(
     [Parameter(Mandatory)]
     [string]$ResourceGroupName,
+
+    [Parameter()]
+    [ValidateLength(3, 10)]
+    [string]$WorkloadName = 'srelab',
 
     [Parameter()]
     [string]$GitHubPat = '',
@@ -193,7 +200,7 @@ function Invoke-DataplaneApi {
 
     do {
         $attempt++
-        $curlArgs = @('-s', '-w', "`n%{http_code}", '-X', $Method, $url,
+        $curlArgs = @('-sS', '--max-time', '30', '-w', "`n%{http_code}", '-X', $Method, $url,
                       '-H', "Authorization: Bearer $Token")
 
         if ($Body) {
@@ -528,13 +535,14 @@ if (-not $SkipConnectors) {
 
         $ghBody = @{
             name       = "github-mcp"
+            type       = "AgentConnector"
             properties = @{
-                dataConnectorType  = "StreamableHttp"
-                dataSource         = "github"
-                serverUri          = "https://api.githubcopilot.com/mcp/"
-                authenticationType = "BearerToken"
-                credentials        = @{
-                    token = $GitHubPat
+                dataConnectorType = "Mcp"
+                endpoint          = "https://api.githubcopilot.com/mcp/"
+                extendedProperties = @{
+                    Endpoint    = "https://api.githubcopilot.com/mcp/"
+                    AuthType    = "BearerToken"
+                    BearerToken = $GitHubPat
                 }
             }
         } | ConvertTo-Json -Depth 5 -Compress
@@ -545,7 +553,7 @@ if (-not $SkipConnectors) {
             -Body $ghBody `
             -Token $token
 
-        if ($resp.StatusCode -eq 200 -or $resp.StatusCode -eq 202) {
+        if (Test-SuccessStatus -StatusCode $resp.StatusCode) {
             Write-Host "    ✅ GitHub MCP connector created" -ForegroundColor Green
         }
         else {
@@ -560,13 +568,20 @@ if (-not $SkipConnectors) {
     # 3c: Microsoft Learn MCP connector
     Write-Host "  📚 Creating Microsoft Learn MCP connector..." -ForegroundColor Gray
 
+    $learnEndpoint = "https://learn.microsoft.com/api/mcp"
     $learnBody = @{
         name       = "microsoft-learn"
+        type       = "AgentConnector"
         properties = @{
-            dataConnectorType  = "StreamableHttp"
-            dataSource         = "microsoft-learn"
-            serverUri          = "https://learn.microsoft.com/api/mcp"
-            authenticationType = "None"
+            dataConnectorType  = "Mcp"
+            endpoint           = $learnEndpoint
+            # The MCP runtime reads extendedProperties; readback exposes properties.endpoint.
+            extendedProperties = @{
+                Endpoint                = $learnEndpoint
+                AuthType                = "None"
+                selectedTools           = @('microsoft_docs_search', 'microsoft_docs_fetch', 'microsoft_code_sample_search')
+                toolsVisibleToMetaAgent = @('microsoft-learn_microsoft_docs_search', 'microsoft-learn_microsoft_docs_fetch', 'microsoft-learn_microsoft_code_sample_search')
+            }
         }
     } | ConvertTo-Json -Depth 5 -Compress
 
@@ -576,29 +591,26 @@ if (-not $SkipConnectors) {
         -Body $learnBody `
         -Token $token
 
-    if ($resp.StatusCode -eq 200 -or $resp.StatusCode -eq 202) {
+    if (Test-SuccessStatus -StatusCode $resp.StatusCode) {
         Write-Host "    ✅ Microsoft Learn MCP connector created" -ForegroundColor Green
     }
     else {
-        Add-ConfigurationFailure -Component 'Connector/microsoft-learn' -Reason "HTTP $($resp.StatusCode)"
+        $reason = "HTTP $($resp.StatusCode)"
+        try {
+            $apiError = (ConvertFrom-Json -InputObject $resp.Body -ErrorAction Stop).error
+            if ($apiError.code -match '^[A-Za-z0-9._-]{1,80}$') { $reason += " ($($apiError.code))" }
+            if ($apiError.message -is [string]) {
+                $message = $apiError.message -replace '[\x00-\x1f\x7f]', ' '
+                $reason += ": " + $message.Substring(0, [Math]::Min(300, $message.Length))
+            }
+        }
+        catch {
+            $reason += ' (no JSON error details)'
+        }
+        Add-ConfigurationFailure -Component 'Connector/microsoft-learn' -Reason $reason
     }
 
-    # 3d: Outlook connector (always — enables SendOutlookEmail tool)
-    Write-Host "  📧 Creating Outlook connector..." -ForegroundColor Gray
-
-    $resp = Set-ArmAgentConnector `
-        -Name 'outlook' `
-        -DataConnectorType 'Outlook' `
-        -DataSource 'outlook'
-
-    if ($resp.ExitCode -eq 0) {
-        Write-Host "    ✅ Outlook connector created" -ForegroundColor Green
-        Write-Host "    📌 Authorize in portal: https://sre.azure.com → Settings → Connectors → Outlook → Authorize" -ForegroundColor Gray
-    }
-    else {
-        Add-ConfigurationFailure -Component 'Connector/outlook' -Reason "ARM command exit $($resp.ExitCode)"
-        Write-Host "       Create it in the portal: Settings → Connectors → Add → Outlook" -ForegroundColor Gray
-    }
+    Write-Host "  📧 Outlook email is optional. To configure it, sign in through https://sre.azure.com → Build + setup → Extensions → Connectors." -ForegroundColor Gray
 }
 else {
     Write-Host "`n🔌 Step 3: Skipping connector creation (-SkipConnectors)" -ForegroundColor Gray
@@ -611,33 +623,19 @@ Write-Host "`n🚨 Step 4: Creating incident response plan..." -ForegroundColor 
 
 $token = Get-SreAgentToken
 $filterName = 'aks-pod-failure-handler'
-$handlerName = "$filterName-handler"
 $filterDefinition = @{
     Id              = $filterName
-    ImpactedService = 'pets'
+    Name            = 'AKS Pod Failure Handler'
+    ImpactedService = ''
     Priorities      = @('Sev1', 'Sev2')
-    TitleContains   = 'Pet Store'
+    TitleContains   = "alert-$WorkloadName-"
     AgentMode       = 'review'
     HandlingAgent   = 'incident-handler'
-}
-$processingGuide = @(
-    'Use the incident-handler workflow to investigate the matched Azure Monitor alert.'
-    'Correlate AKS pod state, Container Insights logs, recent events, and repository runbooks.'
-    'Report root cause and evidence, then propose remediation for approval before any write action.'
-)
-$handlerDefinition = @{
-    id                      = $handlerName
-    name                    = 'AKS Pod Failure Handler'
-    description             = 'Review-mode response plan for high-severity pet store alerts'
-    incidentFilterId        = $filterName
-    incidentProcessingGuide = $processingGuide
-    tools                   = @()
-    incidents               = @()
-    customInstructions      = 'Trigger condition: Pet Store; severity: high; service: pets; mode: review'
 }
 $filterReady = $false
 $filterEnabled = $false
 $handlerReady = $false
+$filterRoutesToHandler = $false
 
 $filterResponse = Invoke-DataplaneApi `
     -Method GET `
@@ -646,21 +644,47 @@ $filterResponse = Invoke-DataplaneApi `
 
 if (Test-SuccessStatus -StatusCode $filterResponse.StatusCode) {
     try {
-        $filter = $filterResponse.Body | ConvertFrom-Json
-        $filterReady = $filter.id -eq $filterName -and
-            $filter.impactedService -eq $filterDefinition.ImpactedService -and
-            (@($filter.priorities) -join ',') -eq ($filterDefinition.Priorities -join ',') -and
-            $filter.titleContains -eq $filterDefinition.TitleContains -and
+        $filter = ConvertFrom-Json -InputObject $filterResponse.Body -AsHashtable -NoEnumerate -ErrorAction Stop
+        if ($filter -isnot [System.Collections.IDictionary]) { throw 'Expected a JSON object.' }
+        $filterPriorities = @($filter.priorities | Sort-Object) -join ','
+        $filterRoutesToHandler = $filter.id -eq $filterName -and
             $filter.agentMode -eq $filterDefinition.AgentMode -and
             $filter.handlingAgent -eq $filterDefinition.HandlingAgent -and
             $filter.isDeleted -ne $true
+        $filterReady = $filterRoutesToHandler -and
+            [string]::IsNullOrEmpty($filter.impactedService) -and
+            $filterPriorities -eq 'Sev1,Sev2' -and
+            $filter.titleContains -eq $filterDefinition.TitleContains
         $filterEnabled = $filter.isEnabled -eq $true
     }
     catch {
-        $filterReady = $false
+        Add-ConfigurationFailure -Component "Incident response filter/$filterName" -Reason 'Response was not valid JSON'
     }
 
-    if (-not $filterReady) {
+    if ($filterRoutesToHandler -and $filter.impactedService -eq 'pets' -and
+        $filter.titleContains -eq 'Pet Store' -and $filterPriorities -in @('P1,P2', 'Sev1,Sev2')) {
+        # Send writable fields only, preserving settings outside the legacy match.
+        foreach ($key in @('isDeleted', 'isEnabled', '_etag', 'documentType', 'partitionKey', 'createdAt', 'updatedAt')) {
+            $filter.Remove($key) | Out-Null
+        }
+        $filter.impactedService = $filterDefinition.ImpactedService
+        $filter.priorities = $filterDefinition.Priorities
+        $filter.titleContains = $filterDefinition.TitleContains
+        if ([string]::IsNullOrEmpty($filter.name)) { $filter.name = $filterDefinition.Name }
+        $updateResponse = Invoke-DataplaneApi `
+            -Method POST `
+            -Path "/api/v1/incidentplayground/filters/$filterName" `
+            -Body ($filter | ConvertTo-Json -Depth 10 -Compress) `
+            -Token $token
+
+        if (Test-SuccessStatus -StatusCode $updateResponse.StatusCode) {
+            $filterReady = $true
+        }
+        else {
+            Add-ConfigurationFailure -Component "Incident response filter/$filterName" -Reason "Legacy filter update returned HTTP $($updateResponse.StatusCode)"
+        }
+    }
+    elseif (-not $filterReady -and $filter) {
         Add-ConfigurationFailure -Component "Incident response filter/$filterName" -Reason 'Existing definition does not match the default plan'
     }
 }
@@ -683,43 +707,26 @@ else {
 }
 
 if ($filterReady) {
+    # The filter routes to a custom subagent; it does not have a separate handler resource.
     $handlerResponse = Invoke-DataplaneApi `
         -Method GET `
-        -Path "/api/v1/incidentplayground/handlers/$handlerName" `
+        -Path "/api/v2/extendedAgent/agents/$($filterDefinition.HandlingAgent)" `
         -Token $token
 
-    if (Test-SuccessStatus -StatusCode $handlerResponse.StatusCode) {
+    if ($handlerResponse.StatusCode -eq 200) {
         try {
-            $handler = $handlerResponse.Body | ConvertFrom-Json
-            $handlerReady = $handler.id -eq $handlerName -and
-                $handler.name -eq $handlerDefinition.name -and
-                $handler.incidentFilterId -eq $filterName -and
-                (@($handler.incidentProcessingGuide) -join "`n") -eq ($processingGuide -join "`n")
+            $handler = ConvertFrom-Json -InputObject $handlerResponse.Body -NoEnumerate -ErrorAction Stop
+            $handlerReady = $handler.name -eq $filterDefinition.HandlingAgent
+            if (-not $handlerReady) {
+                Add-ConfigurationFailure -Component "Incident response handler/$($filterDefinition.HandlingAgent)" -Reason 'Custom agent name did not match the filter'
+            }
         }
         catch {
-            $handlerReady = $false
-        }
-
-        if (-not $handlerReady) {
-            Add-ConfigurationFailure -Component "Incident response handler/$handlerName" -Reason 'Existing definition does not match the default plan'
-        }
-    }
-    elseif ($handlerResponse.StatusCode -eq 404) {
-        $handlerResponse = Invoke-DataplaneApi `
-            -Method PUT `
-            -Path "/api/v1/incidentplayground/handlers/$handlerName" `
-            -Body ($handlerDefinition | ConvertTo-Json -Depth 10 -Compress) `
-            -Token $token
-
-        if (Test-SuccessStatus -StatusCode $handlerResponse.StatusCode) {
-            $handlerReady = $true
-        }
-        else {
-            Add-ConfigurationFailure -Component "Incident response handler/$handlerName" -Reason "HTTP $($handlerResponse.StatusCode)"
+            Add-ConfigurationFailure -Component "Incident response handler/$($filterDefinition.HandlingAgent)" -Reason 'Custom agent response was not valid JSON'
         }
     }
     else {
-        Add-ConfigurationFailure -Component "Incident response handler/$handlerName" -Reason "HTTP $($handlerResponse.StatusCode)"
+        Add-ConfigurationFailure -Component "Incident response handler/$($filterDefinition.HandlingAgent)" -Reason "Custom agent read returned HTTP $($handlerResponse.StatusCode)"
     }
 }
 
@@ -802,50 +809,14 @@ else {
 # ============================================================================
 # Step 6: Summary and Portal Guidance
 # ============================================================================
-$hasGitHub = -not [string]::IsNullOrWhiteSpace($GitHubPat)
-
-Write-Host @"
-
-╔══════════════════════════════════════════════════════════════════════════════╗
-║                  SRE Agent Configuration Complete! 🎉                        ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║  ✅ Knowledge Base: Runbooks uploaded to Agent Memory                        ║
-║  ✅ Custom Agents:  incident-handler, cluster-health-monitor                 ║
-$(if ($hasGitHub) { "║  ✅ Custom Agents:  code-analyzer (GitHub enabled)                         ║`n" } else { "" })║  ✅ Connector:      Azure Monitor (incident source)                          ║
-║  ✅ Connector:      Outlook (email delivery — authorize in portal)           ║
-$(if ($hasGitHub) { "║  ✅ Connector:      GitHub MCP (source code analysis)                      ║`n" } else { "" })║  ✅ Scheduled Tasks: daily health, daily audit, hourly health                ║
-║  ✅ Response Plan:  AKS pod failures → incident-handler (Review)             ║
-║                                                                              ║
-║  Portal: https://sre.azure.com                                               ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-
-"@ -ForegroundColor Cyan
-
-# Outlook authorization reminder
-Write-Host "📧 Outlook Authorization (required for email delivery):" -ForegroundColor Yellow
-Write-Host "   The Outlook connector was created but must be authorized in the portal:" -ForegroundColor Gray
-Write-Host ""
-Write-Host "   1. Open https://sre.azure.com → your agent → Settings → Connectors" -ForegroundColor White
-Write-Host "   2. Find the Outlook connector and click 'Authorize'" -ForegroundColor White
-Write-Host "   3. Sign in with the account that should send incident emails" -ForegroundColor White
-Write-Host "   4. Once authorized, agents can use SendOutlookEmail to deliver results" -ForegroundColor White
-Write-Host ""
-
-Write-Host "Next steps:" -ForegroundColor Yellow
-Write-Host "  1. Authorize Outlook connector in the portal (see above)" -ForegroundColor White
-Write-Host "  2. Open https://sre.azure.com and verify your agent configuration" -ForegroundColor White
-Write-Host "  3. Check Builder → Agent Canvas to see agents and triggers" -ForegroundColor White
-Write-Host "  4. Apply a breakable scenario: break-oom, break-crash, etc." -ForegroundColor White
-Write-Host "  5. Ask the agent: 'Why are pods crashing in the pets namespace?'" -ForegroundColor White
-Write-Host "  6. Or invoke directly: /agent incident-handler" -ForegroundColor White
-Write-Host ""
-
 if ($configurationFailures.Count -gt 0) {
-    Write-Host "Configuration completed with $($configurationFailures.Count) failure(s):" -ForegroundColor Red
+    Write-Host "`nConfiguration completed with $($configurationFailures.Count) failure(s):" -ForegroundColor Red
     foreach ($failure in $configurationFailures) {
         Write-Host "  - $failure" -ForegroundColor Red
     }
     exit 1
 }
 
-Write-Host "Configuration verified successfully." -ForegroundColor Green
+Write-Host "`nRequested SRE Agent configuration completed successfully." -ForegroundColor Green
+Write-Host "Verify your agents and triggers in https://sre.azure.com → Builder → Agent Canvas." -ForegroundColor White
+Write-Host "Apply a demo scenario, then ask 'Why are pods crashing in the pets namespace?' or invoke /agent incident-handler." -ForegroundColor White

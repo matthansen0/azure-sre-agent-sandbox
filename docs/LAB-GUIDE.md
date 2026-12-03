@@ -408,14 +408,14 @@ If you've configured the Outlook connector (see [SRE-AGENT-SETUP.md](SRE-AGENT-S
 1. An alert fires (e.g., pod crashes from a break scenario)
 2. The `incident-handler` agent investigates using the knowledge base runbooks
 3. It collects evidence: pod status, logs, events, metrics
-4. It emails a structured incident report with findings and recommended remediation
+4. It reports findings and recommended remediation in the incident thread, or by email if Outlook is configured and an authorized recipient is supplied
 
 ### Try It
 
-1. **Authorize Outlook** in the SRE Agent portal (Builder > Connectors > Outlook > Authorize)
+1. **Set up Outlook** in the SRE Agent portal (Build + setup > Extensions > Connectors), then send a test email to an authorized recipient
 2. **Verify the default response plan** is On and routes to `incident-handler`
 3. **Break something:** `break-oom`
-4. **Watch the agent work** — it should investigate and send an email with findings
+4. **Watch the agent work** — it should investigate and post findings in the incident thread if no recipient was supplied
 
 ### Email Report Format
 
@@ -427,7 +427,7 @@ The agents are configured to send reports with a subject line like:
 
 The body includes root cause analysis, affected resources, evidence collected, and recommended remediation steps.
 
-> **Note:** The response plan is created automatically. Outlook still requires interactive authorization in the [SRE Agent portal](https://sre.azure.com).
+> **Note:** The response plan is created automatically. Outlook is optional and requires interactive setup in the [SRE Agent portal](https://sre.azure.com).
 
 ---
 
