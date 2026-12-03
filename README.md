@@ -20,8 +20,9 @@ A fully automated Azure environment for demonstrating **Azure SRE Agent** capabi
 ### Prerequisites
 
 - Azure subscription with Owner/Contributor access
-- Azure region supporting SRE Agent: `East US 2`, `Sweden Central`, or `Australia East`
-- [Azure CLI](https://docs.microsoft.com/cli/azure/install-azure-cli) installed
+- Access to a [supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions)
+- [Azure CLI](https://docs.microsoft.com/cli/azure/install-azure-cli) with Bicep CLI 0.32.4 or later
+- `kubectl` and `kubelogin` (`az aks install-cli`)
 - [VS Code](https://code.visualstudio.com/) with [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers) (optional but recommended)
 
 ![Menu](media/menu.png)
@@ -35,6 +36,9 @@ az login --use-device-code
 # 2. Deploy infrastructure (~15-25 minutes)
 .\scripts\deploy.ps1 -Location eastus2 -Yes
 ```
+
+The deployment preflight verifies required AKS provider and subscription feature
+registration, regional VM size availability, and sufficient vCPU quota.
 
 The standard deployment includes the Azure Monitor automation profile: four
 one-minute log alerts, the default action group, and scheduled SRE Agent health
@@ -169,10 +173,13 @@ deployment is considered ready.
 | `.\scripts\destroy.ps1 -ResourceGroupName <rg>` | Tear down all infrastructure |
 
 **Deploy script parameters:**
-- `-Location`: Azure region (`eastus2`, `swedencentral`, `australiaeast`) - Default: `eastus2`
+- `-Location`: [Supported Azure SRE Agent regions](https://learn.microsoft.com/azure/sre-agent/supported-regions) - Default: `eastus2`
 - `-WorkloadName`: Resource prefix - Default: `srelab`
+- `-SystemNodeVmSize` / `-UserNodeVmSize`: AKS node VM sizes - Default: `Standard_D2s_v5`
+- `-SystemNodeCount` / `-UserNodeCount`: Initial AKS node counts - Defaults: `2` / `3`
 - `-SkipRbac`: Skip RBAC assignments if subscription policies block them
 - `-WhatIf`: Preview deployment without making changes
+- `-VerboseLogging`: Stream Azure CLI debug output during deployment
 - `-Yes`: Skip confirmation prompts (non-interactive mode)
 
 The credential-free Microsoft Learn MCP connector is enabled automatically.
@@ -238,6 +245,6 @@ MIT License - see [LICENSE](LICENSE) for details.
 **⚠️ Important Notes:**
 
 - SRE Agent is currently in **Preview**
-- Only available in **East US 2**, **Sweden Central**, and **Australia East**
+- Deploy in a [supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions) available to your subscription
 - AKS cluster must **NOT** be a private cluster for SRE Agent to access
 - Firewall must allow `*.azuresre.ai`

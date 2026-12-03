@@ -17,7 +17,7 @@ Azure SRE Agent (Preview) is an AI-powered site reliability engineering automati
 Before creating an SRE Agent, ensure you have:
 
 - ✅ Deployed the demo lab infrastructure (`scripts/deploy.ps1`)
-- ✅ Access to a supported Azure region (East US 2, Sweden Central, Australia East)
+- ✅ Access to a [supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions)
 - ✅ `Microsoft.Authorization/roleAssignments/write` permission
 - ✅ Firewall allows access to `*.azuresre.ai`
 
@@ -45,7 +45,7 @@ You can also create the agent manually:
    - **Subscription**: Select your subscription
    - **Resource Group**: Create new or use existing (separate from demo resources)
    - **Name**: `sre-agent-demo` (or your preferred name)
-   - **Region**: Must match one of: `East US 2`, `Sweden Central`, `Australia East`
+   - **Region**: Select a [supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions) available to your subscription
 
 5. Click **Review + Create**, then **Create**
 
@@ -382,7 +382,7 @@ enforce them.
 | **daily-health-check** | Scheduled task that runs cluster-health-monitor daily at 08:00 UTC |
 | **daily-rbac-cost-network-audit** | Read-only governance audit daily at 08:30 UTC |
 | **hourly-automation-health** | Read-only AKS and Azure Monitor health check every hour |
-| **AKS Pod Failure Handler** | Enabled P1/P2 `Pet Store` response plan routed to incident-handler in Review mode |
+| **AKS Pod Failure Handler** | Enabled Sev1/Sev2 `Pet Store` response plan routed to incident-handler in Review mode |
 
 ### Post-Configuration: Authorize Outlook
 
@@ -398,7 +398,7 @@ The Outlook connector enables the `SendOutlookEmail` tool so agents can email yo
 The standard configuration connects Azure Monitor as the incident platform and
 creates `AKS Pod Failure Handler` automatically. In the SRE Agent portal, open
 **Builder** → **Incident response plans** and verify that the plan is **On**, uses
-`incident-handler`, matches P1/P2 alerts containing `Pet Store`, and runs in
+`incident-handler`, matches Sev1/Sev2 alerts containing `Pet Store`, and runs in
 **Review** mode.
 
 ### Partial Re-runs

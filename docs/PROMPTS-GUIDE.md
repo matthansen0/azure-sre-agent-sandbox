@@ -184,7 +184,7 @@ After configuration, you can invoke subagents directly:
 #### Incident Response Plan
 
 The configuration script creates the enabled `AKS Pod Failure Handler` response
-plan. It matches P1/P2 Azure Monitor alerts whose title contains `Pet Store`,
+plan. It matches Sev1/Sev2 Azure Monitor alerts whose title contains `Pet Store`,
 routes them to `incident-handler`, and runs in Review mode. This means:
 
 1. A breakable scenario causes pod crashes

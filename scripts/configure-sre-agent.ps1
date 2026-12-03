@@ -238,13 +238,21 @@ function Set-ArmAgentConnector {
         }
     } | ConvertTo-Json -Depth 5 -Compress
 
-    $output = az rest `
-        --method put `
-        --url $url `
-        --body $body `
-        --only-show-errors `
-        --output json 2>&1 | Out-String
-    $exitCode = $LASTEXITCODE
+    $bodyFile = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($bodyFile, $body, [System.Text.UTF8Encoding]::new($false))
+        $output = az rest `
+            --method put `
+            --url $url `
+            --headers 'Content-Type=application/json' `
+            --body "@$bodyFile" `
+            --only-show-errors `
+            --output json 2>&1 | Out-String
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        Remove-Item -LiteralPath $bodyFile -Force -ErrorAction SilentlyContinue
+    }
 
     return @{
         ExitCode = $exitCode
@@ -368,9 +376,16 @@ if (-not $SkipAgents) {
 
     # Check for Python + PyYAML
     $python = $null
-    if (Get-Command python3 -ErrorAction SilentlyContinue) { $python = 'python3' }
-    elseif (Get-Command python -ErrorAction SilentlyContinue) { $python = 'python' }
-    elseif (Test-Path '/opt/az/bin/python3') { $python = '/opt/az/bin/python3' }
+    $pythonCandidates = @('python3', 'python', '/opt/az/bin/python3')
+    foreach ($candidate in $pythonCandidates) {
+        if (-not (Get-Command $candidate -ErrorAction SilentlyContinue)) { continue }
+
+        $null = & $candidate --version 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            $python = $candidate
+            break
+        }
+    }
 
     $converterScript = Join-Path $PSScriptRoot "yaml-to-agent-json.py"
     $agentsDir = Join-Path $PSScriptRoot "..\sre-config\agents"
@@ -600,7 +615,7 @@ $handlerName = "$filterName-handler"
 $filterDefinition = @{
     Id              = $filterName
     ImpactedService = 'pets'
-    Priorities      = @('P1', 'P2')
+    Priorities      = @('Sev1', 'Sev2')
     TitleContains   = 'Pet Store'
     AgentMode       = 'review'
     HandlingAgent   = 'incident-handler'

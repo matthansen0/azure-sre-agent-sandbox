@@ -10,10 +10,22 @@
 
 .PARAMETER Location
     Azure region for deployment. Must be an SRE Agent supported region.
-    Valid values: eastus2, swedencentral, australiaeast
+    See https://learn.microsoft.com/azure/sre-agent/supported-regions
 
 .PARAMETER WorkloadName
     Name prefix for resources. Default: srelab
+
+.PARAMETER SystemNodeVmSize
+    VM size for the AKS system node pool. Default: Standard_D2s_v5
+
+.PARAMETER UserNodeVmSize
+    VM size for the AKS workload node pool. Default: Standard_D2s_v5
+
+.PARAMETER SystemNodeCount
+    Initial AKS system node count. Default: 2
+
+.PARAMETER UserNodeCount
+    Initial AKS workload node count. Default: 3
 
 .PARAMETER SkipRbac
     Skip RBAC role assignments (useful if subscription policies block them)
@@ -24,26 +36,71 @@
 .PARAMETER WhatIf
     Show what would be deployed without making changes
 
+.PARAMETER VerboseLogging
+    Stream Azure CLI debug output during the infrastructure deployment
+
 .EXAMPLE
     .\deploy.ps1 -Location eastus2
 
 .EXAMPLE
     .\deploy.ps1 -Location eastus2 -WhatIf
 
+.EXAMPLE
+    .\deploy.ps1 -Location eastus2 -VerboseLogging
+
 .NOTES
     Author: Azure SRE Agent Demo Lab
-    Prerequisites: Azure CLI, Bicep CLI
+    Prerequisites: Azure CLI, Bicep CLI, kubectl, kubelogin
 #>
 
 [CmdletBinding()]
 param(
     [Parameter()]
-    [ValidateSet('eastus2', 'swedencentral', 'australiaeast')]
+    [ValidateSet(
+        'australiaeast',
+        'brazilsouth',
+        'canadacentral',
+        'centralindia',
+        'centralus',
+        'eastasia',
+        'eastus2',
+        'francecentral',
+        'italynorth',
+        'japaneast',
+        'japanwest',
+        'koreacentral',
+        'northcentralus',
+        'southafricanorth',
+        'southindia',
+        'southeastasia',
+        'spaincentral',
+        'swedencentral',
+        'uksouth',
+        'westcentralus',
+        'westus2',
+        'westus3'
+    )]
     [string]$Location = 'eastus2',
 
     [Parameter()]
     [ValidateLength(3, 10)]
     [string]$WorkloadName = 'srelab',
+
+    [Parameter()]
+    [ValidateSet('Standard_D2s_v5', 'Standard_D4s_v5', 'Standard_D2as_v5', 'Standard_D4as_v5')]
+    [string]$SystemNodeVmSize = 'Standard_D2s_v5',
+
+    [Parameter()]
+    [ValidateSet('Standard_D2s_v5', 'Standard_D4s_v5', 'Standard_D2as_v5', 'Standard_D4as_v5')]
+    [string]$UserNodeVmSize = 'Standard_D2s_v5',
+
+    [Parameter()]
+    [ValidateRange(1, 5)]
+    [int]$SystemNodeCount = 2,
+
+    [Parameter()]
+    [ValidateRange(1, 10)]
+    [int]$UserNodeCount = 3,
 
     [Parameter()]
     [switch]$SkipRbac,
@@ -53,6 +110,9 @@ param(
 
     [Parameter()]
     [switch]$WhatIf,
+
+    [Parameter()]
+    [switch]$VerboseLogging,
 
     [Parameter()]
     [switch]$Yes
@@ -84,11 +144,20 @@ function Invoke-AzCliJson {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$Command
+        [string]$Command,
+
+        [Parameter()]
+        [switch]$StreamOutput
     )
 
     # Run command and capture all output
-    $raw = Invoke-Expression $Command 2>&1 | Out-String
+    $output = Invoke-Expression $Command 2>&1 | ForEach-Object {
+        if ($StreamOutput) {
+            Write-Host $_
+        }
+        $_
+    }
+    $raw = $output | Out-String
     $exitCode = $LASTEXITCODE
 
     if ($exitCode -ne 0) {
@@ -461,6 +530,112 @@ function Get-SreAgentProviderStatus {
     }
 }
 
+function Assert-AksComputeCapacity {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$SubscriptionId,
+
+        [Parameter(Mandatory)]
+        [string]$Location,
+
+        [Parameter(Mandatory)]
+        [hashtable]$NodeCounts
+    )
+
+    $usageOutput = az vm list-usage --location $Location --subscription $SubscriptionId --output json 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to check compute quota in '$Location': $($usageOutput | Out-String)"
+    }
+
+    $usage = $usageOutput | ConvertFrom-Json
+    $requiredByFamily = @{}
+    $requiredRegionalCores = 0
+
+    $accessToken = az account get-access-token `
+        --resource https://management.azure.com/ `
+        --subscription $SubscriptionId `
+        --query accessToken `
+        --output tsv 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to acquire an Azure Resource Manager token: $($accessToken | Out-String)"
+    }
+
+    $filter = "location eq '$Location'"
+    $skuUri = "https://management.azure.com/subscriptions/$SubscriptionId/providers/Microsoft.Compute/skus?api-version=2021-07-01&`$filter=$([Uri]::EscapeDataString($filter))"
+    $skuItems = [System.Collections.Generic.List[object]]::new()
+    $headers = @{ Authorization = "Bearer $accessToken" }
+    do {
+        try {
+            $response = Invoke-RestMethod -Uri $skuUri -Headers $headers -Method Get -ErrorAction Stop
+        }
+        catch {
+            throw "Unable to check VM size availability in '$Location': $($_.Exception.Message)"
+        }
+        if ($response.value) {
+            $skuItems.AddRange([object[]]$response.value)
+        }
+        $skuUri = if ($response.PSObject.Properties['nextLink'] -and $response.nextLink) { $response.nextLink } else { $null }
+    } while ($skuUri)
+
+    foreach ($vmSize in $NodeCounts.Keys) {
+        $sku = @($skuItems | Where-Object {
+                $_.resourceType -eq 'virtualMachines' -and $_.name -eq $vmSize
+            } | Select-Object -First 1)
+        if (-not $sku) {
+            throw "VM size '$vmSize' is not offered in region '$Location'."
+        }
+
+        $regionalRestriction = @($sku.restrictions | Where-Object {
+                if ($_.type -ne 'Location') { return $false }
+                $restrictedLocations = if ($_.restrictionInfo.locations) {
+                    @($_.restrictionInfo.locations)
+                }
+                elseif ($_.values) {
+                    @($_.values)
+                }
+                else {
+                    @()
+                }
+                return $restrictedLocations.Count -eq 0 -or $restrictedLocations -contains $Location
+            } | Select-Object -First 1)
+        if ($regionalRestriction) {
+            throw "VM size '$vmSize' is restricted for this subscription in region '$Location' ($($regionalRestriction.reasonCode))."
+        }
+
+        $vCpuCapability = $sku.capabilities | Where-Object name -in @('vCPUsAvailable', 'vCPUs') | Select-Object -First 1
+        if (-not $sku.family -or -not $vCpuCapability) {
+            throw "Azure did not return quota metadata for VM size '$vmSize' in region '$Location'."
+        }
+
+        $requiredCores = [int]$vCpuCapability.value * [int]$NodeCounts[$vmSize]
+        $requiredRegionalCores += $requiredCores
+        if (-not $requiredByFamily.ContainsKey($sku.family)) {
+            $requiredByFamily[$sku.family] = 0
+        }
+        $requiredByFamily[$sku.family] += $requiredCores
+
+        Write-Host "  ✅ $vmSize is enabled in $Location ($requiredCores initial vCPUs)" -ForegroundColor Green
+    }
+
+    $regionalUsage = $usage | Where-Object { $_.name.value -eq 'cores' } | Select-Object -First 1
+    if (-not $regionalUsage -or ($regionalUsage.limit - $regionalUsage.currentValue) -lt $requiredRegionalCores) {
+        $remaining = if ($regionalUsage) { $regionalUsage.limit - $regionalUsage.currentValue } else { 'unknown' }
+        throw "Insufficient total regional vCPU quota in '$Location': $requiredRegionalCores required, $remaining available."
+    }
+
+    foreach ($family in $requiredByFamily.Keys) {
+        $familyUsage = $usage | Where-Object { $_.name.value -eq $family } | Select-Object -First 1
+        $required = $requiredByFamily[$family]
+        if (-not $familyUsage -or ($familyUsage.limit - $familyUsage.currentValue) -lt $required) {
+            $remaining = if ($familyUsage) { $familyUsage.limit - $familyUsage.currentValue } else { 'unknown' }
+            throw "Insufficient '$family' vCPU quota in '$Location': $required required, $remaining available."
+        }
+    }
+
+    Write-Host "  ✅ Compute quota is sufficient for $requiredRegionalCores initial AKS vCPUs" -ForegroundColor Green
+}
+
 # Banner
 Write-Host @"
 
@@ -491,14 +666,43 @@ catch {
 }
 
 # Check Bicep
-try {
-    $bicepVersion = az bicep version 2>&1
-    Write-Host "  ✅ Bicep: $bicepVersion" -ForegroundColor Green
-}
-catch {
+$bicepVersionOutput = az bicep version 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) {
     Write-Host "  ⚠️  Bicep not found, installing..." -ForegroundColor Yellow
     az bicep install
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to install Bicep CLI. Run 'az bicep install' and retry."
+        exit 1
+    }
+    $bicepVersionOutput = az bicep version 2>&1 | Out-String
 }
+
+# deployer() support is required by the SRE Agent module.
+$minimumBicepVersion = [version]'0.32.4'
+$bicepVersionMatch = [regex]::Match($bicepVersionOutput, 'Bicep CLI version (?<version>\d+\.\d+\.\d+)')
+if (-not $bicepVersionMatch.Success) {
+    Write-Error "Unable to determine the Bicep CLI version. Run 'az bicep upgrade' and retry."
+    exit 1
+}
+
+$bicepVersion = [version]$bicepVersionMatch.Groups['version'].Value
+if ($bicepVersion -lt $minimumBicepVersion) {
+    Write-Error "Bicep CLI $minimumBicepVersion or later is required (installed: $bicepVersion). Run 'az bicep upgrade' and retry."
+    exit 1
+}
+
+Write-Host "  ✅ Bicep CLI version: $bicepVersion" -ForegroundColor Green
+
+# Check Kubernetes client tools
+$missingKubernetesTools = @('kubectl', 'kubelogin') | Where-Object {
+    -not (Get-Command $_ -ErrorAction SilentlyContinue)
+}
+if ($missingKubernetesTools.Count -gt 0) {
+    Write-Error "Missing Kubernetes tools: $($missingKubernetesTools -join ', '). Run 'az aks install-cli', ensure the installed tools are on PATH, then retry."
+    exit 1
+}
+
+Write-Host "  ✅ Kubernetes tools: kubectl, kubelogin" -ForegroundColor Green
 
 # Check login status
 Write-Host "`n🔐 Checking Azure authentication..." -ForegroundColor Yellow
@@ -523,6 +727,105 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "  ✅ Subscription context is valid for ARM deployments" -ForegroundColor Green
 
 Write-Host "  📋 Subscription: $($account.name) ($($account.id))" -ForegroundColor Green
+
+$currentUserPrincipalId = ''
+if (-not $SkipRbac -and $account.user.type -ieq 'user') {
+    Write-Host "`n👤 Validating Microsoft Graph user access..." -ForegroundColor Yellow
+    $signedInUserOutput = az ad signed-in-user show --output json 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error @"
+Unable to resolve the signed-in user through Microsoft Graph.
+
+Refresh authentication and retry:
+  az account clear
+  az login --use-device-code
+"@
+        exit 1
+    }
+
+    $signedInUser = $signedInUserOutput | ConvertFrom-Json
+    $currentUserPrincipalId = $signedInUser.id
+    if ([string]::IsNullOrWhiteSpace($currentUserPrincipalId)) {
+        Write-Error 'Microsoft Graph returned no object ID for the signed-in user.'
+        exit 1
+    }
+
+    Write-Host "  ✅ Microsoft Graph user: $($signedInUser.displayName) ($currentUserPrincipalId)" -ForegroundColor Green
+}
+
+Write-Host "`n🧩 Checking provider registration..." -ForegroundColor Yellow
+$networkFeature = 'AllowBringYourOwnPublicIpAddress'
+$networkFeatureState = ''
+for ($attempt = 1; $attempt -le 3 -and $networkFeatureState -ne 'Registered'; $attempt++) {
+    $networkFeatureState = az feature show `
+        --namespace Microsoft.Network `
+        --name $networkFeature `
+        --query properties.state `
+        --output tsv 2>$null
+    if ($networkFeatureState -ne 'Registered' -and $attempt -lt 3) {
+        Start-Sleep -Seconds 2
+    }
+}
+if ($networkFeatureState -ne 'Registered') {
+    Write-Host "  Registering Microsoft.Network/$networkFeature..." -ForegroundColor Yellow
+    $registrationOutput = az feature register `
+        --namespace Microsoft.Network `
+        --name $networkFeature `
+        --query properties.state `
+        --output tsv `
+        --only-show-errors 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        $networkFeatureState = ($registrationOutput | Out-String).Trim()
+    }
+    else {
+        # The feature API can briefly return FeatureNotFound after registration.
+        $networkFeatureState = az feature show `
+            --namespace Microsoft.Network `
+            --name $networkFeature `
+            --query properties.state `
+            --output tsv 2>$null
+    }
+    if ($networkFeatureState -ne 'Registered') {
+        throw "Failed to register subscription feature 'Microsoft.Network/$networkFeature'. Run 'az feature register --namespace Microsoft.Network --name $networkFeature', then retry."
+    }
+
+    az provider register --namespace Microsoft.Network --wait --only-show-errors | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Failed to propagate Microsoft.Network feature registration.'
+    }
+}
+Write-Host "  ✅ Microsoft.Network/$networkFeature is registered" -ForegroundColor Green
+
+foreach ($providerNamespace in @('Microsoft.Network', 'Microsoft.Compute', 'Microsoft.ContainerService')) {
+    $registrationState = az provider show `
+        --namespace $providerNamespace `
+        --subscription $account.id `
+        --query registrationState `
+        --output tsv 2>$null
+    if ($registrationState -ne 'Registered') {
+        Write-Host "  Registering $providerNamespace..." -ForegroundColor Yellow
+        az provider register `
+            --namespace $providerNamespace `
+            --subscription $account.id `
+            --wait `
+            --only-show-errors | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to register resource provider '$providerNamespace'."
+        }
+    }
+    Write-Host "  ✅ $providerNamespace is registered" -ForegroundColor Green
+}
+
+Write-Host "`n🧮 Checking AKS compute availability and quota..." -ForegroundColor Yellow
+$nodeCounts = @{}
+$nodeCounts[$SystemNodeVmSize] = $SystemNodeCount
+if ($nodeCounts.ContainsKey($UserNodeVmSize)) {
+    $nodeCounts[$UserNodeVmSize] += $UserNodeCount
+}
+else {
+    $nodeCounts[$UserNodeVmSize] = $UserNodeCount
+}
+Assert-AksComputeCapacity -SubscriptionId $account.id -Location $Location -NodeCounts $nodeCounts
 
 $deploySreAgent = -not $SkipSreAgent
 $sreAgentSkipReason = ''
@@ -593,7 +896,7 @@ if ($WhatIf) {
     $whatIfOutput = az deployment sub what-if `
         --location $Location `
         --template-file $bicepFile `
-        --parameters $parametersFile location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue `
+        --parameters $parametersFile location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue systemNodeVmSize=$SystemNodeVmSize userNodeVmSize=$UserNodeVmSize systemNodeCount=$SystemNodeCount userNodeCount=$UserNodeCount `
         --name $deploymentName 2>&1 | Out-String
 
     if ($LASTEXITCODE -ne 0) {
@@ -613,27 +916,41 @@ if ($WhatIf) {
 # Deploy
 Write-Host "`n🚀 Starting deployment..." -ForegroundColor Yellow
 Write-Host "  This will take approximately 15-25 minutes." -ForegroundColor Gray
+if ($VerboseLogging) {
+    Write-Host "  Verbose Azure CLI logging enabled." -ForegroundColor Gray
+}
 
 $startTime = Get-Date
 
 try {
+    $azLoggingArgument = if ($VerboseLogging) { '--debug' } else { '--only-show-errors' }
     $createCmd = @(
         "az deployment sub create",
         "--location $Location",
         "--template-file `"$bicepFile`"",
-        "--parameters `"$parametersFile`" location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue",
+        "--parameters `"$parametersFile`" location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue systemNodeVmSize=$SystemNodeVmSize userNodeVmSize=$UserNodeVmSize systemNodeCount=$SystemNodeCount userNodeCount=$UserNodeCount",
         "--name $deploymentName",
-        "--only-show-errors",
+        $azLoggingArgument,
         "--output json"
     ) -join ' '
 
     $deployment = $null
+    $showCmd = "az deployment sub show --name $deploymentName --output json"
     for ($attempt = 1; $attempt -le 2; $attempt++) {
-        $create = Invoke-AzCliJson -Command $createCmd
+        $create = Invoke-AzCliJson -Command $createCmd -StreamOutput:$VerboseLogging
 
-        if ($create.ExitCode -eq 0 -and $create.Json) {
-            $deployment = $create.Json
-            break
+        if ($create.ExitCode -eq 0) {
+            if ($create.Json) {
+                $deployment = $create.Json
+                break
+            }
+
+            # Debug output can surround the JSON, so retrieve a clean result.
+            $show = Invoke-AzCliJson -Command $showCmd
+            if ($show.ExitCode -eq 0 -and $show.Json) {
+                $deployment = $show.Json
+                break
+            }
         }
 
         Write-Host "`nAzure CLI deployment command failed." -ForegroundColor Red
@@ -642,7 +959,6 @@ try {
         }
 
         # Best-effort: if a deployment record exists, pull structured error details.
-        $showCmd = "az deployment sub show --name $deploymentName --output json"
         $show = Invoke-AzCliJson -Command $showCmd
         if ($show.ExitCode -eq 0 -and $show.Json) {
             $state = $show.Json.properties.provisioningState
@@ -763,6 +1079,10 @@ if (-not $SkipRbac) {
     if (Test-Path $rbacScript) {
         $rbacParams = @{
             ResourceGroupName = $resourceGroupName
+        }
+
+        if ($currentUserPrincipalId) {
+            $rbacParams.CurrentUserPrincipalId = $currentUserPrincipalId
         }
 
         if ($sreAgentManagedIdentityPrincipalId) {

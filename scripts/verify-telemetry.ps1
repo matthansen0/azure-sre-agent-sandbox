@@ -10,6 +10,9 @@
 
 .PARAMETER DelaySeconds
     Delay between ingestion checks.
+
+.PARAMETER QueryTimeoutSeconds
+    Maximum time allowed for each Log Analytics query.
 #>
 
 [CmdletBinding()]
@@ -23,7 +26,11 @@ param(
 
     [Parameter()]
     [ValidateRange(5, 120)]
-    [int]$DelaySeconds = 30
+    [int]$DelaySeconds = 30,
+
+    [Parameter()]
+    [ValidateRange(5, 300)]
+    [int]$QueryTimeoutSeconds = 30
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +40,36 @@ function Write-Result {
     $icon = if ($Passed) { '✅' } else { '❌' }
     $color = if ($Passed) { 'Green' } else { 'Red' }
     Write-Host "  $icon ${Name}: $Message" -ForegroundColor $color
+}
+
+function Invoke-LogAnalyticsQuery {
+    param(
+        [Parameter(Mandatory)][string]$WorkspaceId,
+        [Parameter(Mandatory)][string]$Query,
+        [Parameter(Mandatory)][int]$TimeoutSeconds
+    )
+
+    $job = Start-Job -ScriptBlock {
+        param($WorkspaceId, $Query)
+        $output = az monitor log-analytics query --workspace $WorkspaceId --analytics-query $Query --timespan PT15M --output json 2>$null | Out-String
+        [pscustomobject]@{
+            ExitCode = $LASTEXITCODE
+            Output   = $output
+        }
+    } -ArgumentList $WorkspaceId, $Query
+
+    try {
+        if (-not (Wait-Job -Job $job -Timeout $TimeoutSeconds)) {
+            Stop-Job -Job $job -ErrorAction SilentlyContinue
+            return @{ TimedOut = $true; ExitCode = -1; Output = '' }
+        }
+
+        $result = Receive-Job -Job $job
+        return @{ TimedOut = $false; ExitCode = $result.ExitCode; Output = $result.Output }
+    }
+    finally {
+        Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $workspaceName = az resource list --resource-group $ResourceGroupName --resource-type Microsoft.OperationalInsights/workspaces --query '[0].name' --output tsv 2>$null
@@ -60,10 +97,20 @@ $queries = [ordered]@{
 }
 
 for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+    Write-Host "Telemetry ingestion check $attempt of $Attempts..." -ForegroundColor Gray
     $tableResults = @{}
     foreach ($table in $queries.Keys) {
-        $raw = az monitor log-analytics query --workspace $workspaceId --analytics-query $queries[$table] --timespan PT15M --output json 2>$null
-        if ($LASTEXITCODE -eq 0 -and $raw) {
+        $queryResult = Invoke-LogAnalyticsQuery `
+            -WorkspaceId $workspaceId `
+            -Query $queries[$table] `
+            -TimeoutSeconds $QueryTimeoutSeconds
+        if ($queryResult.TimedOut) {
+            Write-Host "Log Analytics query for $table timed out after $QueryTimeoutSeconds seconds." -ForegroundColor Red
+            exit 1
+        }
+
+        $raw = $queryResult.Output
+        if ($queryResult.ExitCode -eq 0 -and $raw) {
             try {
                 $row = @($raw | ConvertFrom-Json)[0]
                 $tableResults[$table] = [int64]$row.Rows
