@@ -444,6 +444,7 @@ Once you're comfortable with the three labs above, try the other breakable scena
 | `break-probe` | Probe Failure | Intermediate | Health check misconfiguration |
 | `break-network` | Network Policy Block | Advanced | Network policy analysis |
 | `break-config` | Missing ConfigMap | Beginner | Configuration dependency |
+| `break-rollout` | Bad Rollout | Intermediate | HTTP 502 despite a successful rollout and healthy probes |
 
 See [BREAKABLE-SCENARIOS.md](BREAKABLE-SCENARIOS.md) for detailed descriptions, observation commands, and suggested SRE Agent prompts for each scenario. The [PROMPTS-GUIDE.md](PROMPTS-GUIDE.md) has per-scenario prompt progressions from open-ended to remediation.
 
@@ -484,7 +485,7 @@ This deletes the resource group and everything in it (AKS, ACR, Key Vault, SRE A
 ## Further Reading
 
 - [SRE-AGENT-SETUP.md](SRE-AGENT-SETUP.md) — Detailed agent setup and RBAC configuration
-- [BREAKABLE-SCENARIOS.md](BREAKABLE-SCENARIOS.md) — All 10 scenarios with observation commands
+- [BREAKABLE-SCENARIOS.md](BREAKABLE-SCENARIOS.md) — All 11 scenarios with observation commands
 - [PROMPTS-GUIDE.md](PROMPTS-GUIDE.md) — Per-scenario prompt progressions
 - [SRE-AGENT-PROMPTS.md](SRE-AGENT-PROMPTS.md) — Comprehensive prompt library organized by SRE discipline
 - [COSTS.md](COSTS.md) — Detailed cost breakdown

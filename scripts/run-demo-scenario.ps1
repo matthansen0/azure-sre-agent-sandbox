@@ -30,7 +30,7 @@ param(
     [string]$ResourceGroupName,
 
     [Parameter(Mandatory)]
-    [ValidateSet('oom-killed', 'crash-loop', 'image-pull-backoff', 'high-cpu', 'pending-pods', 'probe-failure', 'network-block', 'missing-config', 'mongodb-down', 'service-mismatch')]
+    [ValidateSet('oom-killed', 'crash-loop', 'image-pull-backoff', 'high-cpu', 'pending-pods', 'probe-failure', 'network-block', 'missing-config', 'mongodb-down', 'service-mismatch', 'bad-rollout')]
     [string]$Scenario,
 
     [Parameter()]
@@ -93,6 +93,18 @@ function Invoke-KubectlJson {
     return $raw | ConvertFrom-Json
 }
 
+function Get-StoreFrontHttpStatus {
+    param([Parameter(Mandatory)][string]$Url)
+
+    $response = & kubectl exec -n pets deployment/store-front -- wget -S -T 5 -O /dev/null $Url 2>&1 | Out-String
+    if ($response -match '(?m)^\s*(?:wget: server returned error: )?HTTP/1\.[01] (\d{3})\b') {
+        $status = [int]$Matches[1]
+        if ($LASTEXITCODE -eq 0 -or $status -ge 400) { return $status }
+    }
+    Write-Warning "Could not verify an HTTP response from $Url (exec exit code $LASTEXITCODE)."
+    return $null
+}
+
 function Get-Evidence {
     $pods = Invoke-KubectlJson -Arguments @('get', 'pods', '-n', 'pets')
     $eventsData = Invoke-KubectlJson -Arguments @('get', 'events', '-n', 'pets', '--sort-by=.lastTimestamp')
@@ -145,9 +157,39 @@ function Get-Evidence {
             $snapshot.orderProbeTimedOut = -not $snapshot.orderReachable -and ($result -join ' ') -match 'wget:.*timed out'
             if (-not $snapshot.orderReachable) { $snapshot.orderProbeError = $result -join ' ' }
         }
+        'bad-rollout' {
+            $front = $deployments.items | Where-Object { $_.metadata.name -eq 'store-front' }
+            $desired = [int]$front.spec.replicas
+            $storeFront = [ordered]@{
+                revision = [int]$front.metadata.annotations.'deployment.kubernetes.io/revision'
+                rolloutComplete = $desired -gt 0 -and
+                    $front.status.observedGeneration -eq $front.metadata.generation -and
+                    $front.status.updatedReplicas -eq $desired -and
+                    $front.status.availableReplicas -eq $desired -and
+                    $front.status.replicas -eq $desired
+                healthStatus = $null
+                catalogStatus = $null
+                productServiceStatus = $null
+            }
+            if ($storeFront.rolloutComplete) {
+                $storeFront.healthStatus = Get-StoreFrontHttpStatus 'http://store-front/health'
+                $storeFront.catalogStatus = Get-StoreFrontHttpStatus 'http://store-front/api/products'
+                $storeFront.productServiceStatus = Get-StoreFrontHttpStatus 'http://product-service:3002/'
+            }
+            $snapshot.storeFront = [pscustomobject]$storeFront
+        }
     }
 
     return [pscustomobject]$snapshot
+}
+
+function Test-StoreFrontStatus {
+    param([Parameter(Mandatory)]$Evidence, [Parameter(Mandatory)][int]$CatalogStatus)
+
+    $front = $Evidence.storeFront
+    return $front.rolloutComplete -and $front.revision -gt 0 -and
+        $front.healthStatus -eq 200 -and $front.productServiceStatus -eq 200 -and
+        $front.catalogStatus -eq $CatalogStatus
 }
 
 function Test-FaultObserved {
@@ -166,6 +208,10 @@ function Test-FaultObserved {
         'network-block' { return $Evidence.orderProbeTimedOut }
         'mongodb-down' { return @($Evidence.deployments | Where-Object { $_.name -eq 'mongodb' -and $_.desired -eq 0 -and $_.replicas -eq 0 }).Count -eq 1 }
         'service-mismatch' { return $Evidence.orderEndpoints -eq 0 }
+        'bad-rollout' {
+            return $Evidence.storeFront.revision -gt $report.baseline.storeFront.revision -and
+                (Test-StoreFrontStatus -Evidence $Evidence -CatalogStatus 502)
+        }
     }
 }
 
@@ -193,6 +239,9 @@ try {
     $report.baseline = Get-Evidence
     if ($Scenario -eq 'network-block' -and -not $report.baseline.orderReachable) { throw 'The order service must be reachable before applying the network policy.' }
     if ($Scenario -eq 'service-mismatch' -and $report.baseline.orderEndpoints -eq 0) { throw 'The order service must have ready endpoints before applying the selector mismatch.' }
+    if ($Scenario -eq 'bad-rollout' -and -not (Test-StoreFrontStatus -Evidence $report.baseline -CatalogStatus 200)) {
+        throw 'Store-front must have a completed rollout and serve a healthy catalog before injecting the fault.'
+    }
     $baselineResources = @(kubectl create --dry-run=client --validate=false -n pets -f $baselinePath -o name)
     if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate baseline manifest resources.' }
     $scenarioResources = @(kubectl create --dry-run=client --validate=false -n pets -f $scenarioPath -o name)
@@ -278,6 +327,16 @@ finally {
                 }
                 if ($Scenario -eq 'network-block' -and -not $report.restored.orderReachable) { throw 'Order service did not become reachable after network policy cleanup.' }
                 if ($Scenario -eq 'service-mismatch' -and $report.restored.orderEndpoints -eq 0) { throw 'Order service endpoints were not restored.' }
+            }
+            elseif ($Scenario -eq 'bad-rollout') {
+                $recoveryDeadline = (Get-Date).AddSeconds(60)
+                while (-not (Test-StoreFrontStatus -Evidence $report.restored -CatalogStatus 200) -and (Get-Date) -lt $recoveryDeadline) {
+                    Start-Sleep -Seconds 5
+                    $report.restored = Get-Evidence
+                }
+                if (-not (Test-StoreFrontStatus -Evidence $report.restored -CatalogStatus 200)) {
+                    throw 'Store-front catalog did not recover after restoring the baseline.'
+                }
             }
             Add-Stage -Name 'recovery' -Status 'passed'
             $activeCleanupStage = $null

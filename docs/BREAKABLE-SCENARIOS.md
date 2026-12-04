@@ -33,6 +33,7 @@ probe scenario requires a kubelet restart due to a failed liveness probe.
 | Missing Config | `missing-config.yaml` | ConfigMap reference | Configuration troubleshooting |
 | MongoDB Down | `mongodb-down.yaml` | Cascading dependency failure | Dependency tracing, root cause |
 | Service Mismatch | `service-mismatch.yaml` | Silent networking failure | Endpoint/selector analysis |
+| Bad Rollout | `bad-rollout.yaml` | Store-front catalog returns HTTP 502 | Change correlation and rollback |
 
 ## Scenario Details
 
@@ -400,6 +401,54 @@ kubectl get pods -n pets -l app=order-service --show-labels
 ```bash
 kubectl apply -f k8s/base/application.yaml
 ```
+
+---
+
+### 11. Bad Rollout - Catalog Failure with Healthy Pods
+
+**File:** `k8s/scenarios/bad-rollout.yaml`
+
+**What happens:** A new `store-front` revision sends catalog requests to
+localhost instead of `product-service`. Both replicas become Ready, `/health`
+still returns HTTP 200, and the product service is unchanged, but
+`/api/products` returns HTTP 502.
+
+**How to break:**
+```bash
+kubectl apply -f k8s/scenarios/bad-rollout.yaml
+kubectl rollout status deployment/store-front -n pets --timeout=120s
+```
+
+**What to observe:** Open the URL from `site` to generate a catalog request,
+or set `STORE_URL` to that URL and compare responses:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' "$STORE_URL/health"       # 200
+curl -sS -o /dev/null -w '%{http_code}\n' "$STORE_URL/api/products" # 502
+kubectl logs -n pets -l app=store-front --tail=20
+kubectl rollout history deployment/store-front -n pets
+```
+
+**SRE Agent prompt:** "The catalog started failing recently, but the
+store-front pods are Ready. Compare the first 502s with rollout history and
+check whether the proxy or product service is failing. Propose a fix without
+applying it."
+
+**How to fix:** Run `fix-all` (or reapply the baseline below) to roll back to
+the source-controlled pod template. After the rollout, check that the catalog
+returns HTTP 200 again.
+
+```bash
+kubectl apply -f k8s/base/application.yaml
+kubectl rollout status deployment/store-front -n pets --timeout=120s
+curl -sS -o /dev/null -w '%{http_code}\n' "$STORE_URL/api/products" # 200
+```
+
+The `-Scenario bad-rollout` runner verifies a completed new revision, a 502
+catalog response alongside 200 responses from `/health` and the product
+service, and a return to 200 after restoration. For a live alert
+demonstration, use the manual sequence and keep generating catalog requests
+until Azure Monitor has time to evaluate the access logs.
 
 ---
 

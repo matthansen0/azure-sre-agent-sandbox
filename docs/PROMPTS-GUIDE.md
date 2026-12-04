@@ -114,6 +114,17 @@ Start here when the cluster is healthy to show SRE Agent's baseline capabilities
 
 ---
 
+### Bad Rollout (`break-rollout`)
+
+| Stage | Prompt |
+|-------|--------|
+| **Open-ended** | "The store loads, but the catalog stopped working recently. What changed?" |
+| **Direct** | "Why is `/api/products` returning 502 when store-front reports Ready?" |
+| **Root cause** | "Compare the storefront proxy errors with rollout history and check whether product-service itself is responding." |
+| **Remediation** | "Propose a rollback and explain how to verify catalog recovery. Do not apply it." |
+
+---
+
 ## Proactive & Exploratory Prompts
 
 Use these to demo SRE Agent's ability to investigate and report without a specific incident:

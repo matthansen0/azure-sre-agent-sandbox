@@ -301,7 +301,7 @@ ingestion means the alert usually appears a few minutes after the break.
 | Alert | Evaluation | Demo trigger |
 |-------|------------|--------------|
 | Pod restart spike | 1 minute | `break-crash`, `break-oom`, or `break-probe` |
-| HTTP 5xx spike | 1 minute | Any request that produces a 5xx access-log entry |
+| HTTP 5xx spike | 1 minute | `break-rollout`, then request `/api/products` to generate 502 access-log entries |
 | Failed, pending, or waiting pod | 1 minute | `break-crash`, `break-image`, or `break-pending` |
 | CrashLoop, OOM, image-pull, or startup error | 1 minute | `break-crash`, `break-oom`, or `break-image` |
 

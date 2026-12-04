@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: store-front
+  namespace: pets
+  labels:
+    app: store-front
+    scenario: bad-rollout
+    sre-demo: breakable
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: store-front
+  template:
+    metadata:
+      labels:
+        app: store-front
+    spec:
+      nodeSelector:
+        nodepool-type: user
+      containers:
+        - name: store-front
+          image: ghcr.io/azure-samples/aks-store-demo/store-front:2.2.0
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              config=/etc/nginx/conf.d/default.conf
+              if ! grep -Fq 'proxy_pass http://product-service:3002;' "$config"; then
+                echo "Cannot inject rollout fault: expected catalog upstream not found in $config" >&2
+                exit 1
+              fi
+              sed -i 's|proxy_pass http://product-service:3002;|proxy_pass http://127.0.0.1:3002;|' "$config"
+              exec /docker-entrypoint.sh nginx -g 'daemon off;'
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "128Mi"
+              cpu: "100m"
+          env:
+            - name: VUE_APP_ORDER_SERVICE_URL
+              value: "http://order-service:3000/"
+            - name: VUE_APP_PRODUCT_SERVICE_URL
+              value: "http://product-service:3002/"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5

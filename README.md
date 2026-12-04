@@ -5,7 +5,7 @@ A fully automated Azure environment for demonstrating **Azure SRE Agent** capabi
 ## 🎯 What This Lab Provides
 
 - **Azure Kubernetes Service (AKS)** with a multi-pod e-commerce demo application
-- **10 breakable scenarios** for demonstrating SRE Agent diagnosis
+- **11 breakable scenarios** for demonstrating SRE Agent diagnosis
 - **Azure SRE Agent** deployed automatically via Bicep for AI-powered diagnostics
 - **SRE Agent configuration layer**: Knowledge base runbooks, custom agents, connectors, and scheduled tasks
 - **Full observability stack**: Log Analytics, Application Insights, Managed Grafana
@@ -154,6 +154,7 @@ deployment is considered ready.
 | MissingConfig | Non-existent ConfigMap | Configuration troubleshooting |
 | MongoDBDown | Database offline, cascading failure | Dependency tracing, root cause |
 | ServiceMismatch | Wrong Service selector, silent failure | Endpoint/selector analysis |
+| Bad Rollout | Catalog returns HTTP 502 although store-front is Ready | Rollout correlation, proxy diagnosis, rollback |
 
 ## 🛠️ Commands Reference
 
@@ -170,6 +171,7 @@ deployment is considered ready.
 | `.\scripts\run-demo-scenario.ps1 -ResourceGroupName <rg> -Scenario oom-killed` | Run, restore, and report one scenario lifecycle |
 | `.\scripts\run-demo-scenario.ps1 -ResourceGroupName <rg> -Scenario crash-loop` | Run, restore, and report another scenario lifecycle |
 | `.\scripts\run-demo-scenario.ps1 -ResourceGroupName <rg> -Scenario image-pull-backoff` | Run, restore, and report yet another scenario lifecycle |
+| `.\scripts\run-demo-scenario.ps1 -ResourceGroupName <rg> -Scenario bad-rollout` | Verify a catalog regression and recovery across store-front revisions |
 | `.\scripts\destroy.ps1 -ResourceGroupName <rg>` | Tear down all infrastructure |
 
 **Deploy script parameters:**
