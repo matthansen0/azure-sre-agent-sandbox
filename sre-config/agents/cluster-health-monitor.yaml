@@ -19,7 +19,9 @@ spec:
          - Resource utilization summary
          - Any active issues or warnings
          - Recommended actions if issues found
-      7. Send the health report via email using SendOutlookEmail.
+      7. If Outlook is configured and an authorized recipient is supplied,
+         send the health report via SendOutlookEmail. Otherwise report in
+         the current thread without attempting email.
          Subject line: "[SRE Agent] Daily Health: <Healthy|Degraded|Critical>"
 
       Always search memory for baseline metrics to compare against.

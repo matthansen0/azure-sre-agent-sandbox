@@ -48,6 +48,18 @@ $baselinePath = Join-Path $PSScriptRoot '..\k8s\base\application.yaml'
 $validatePath = Join-Path $PSScriptRoot 'validate-deployment.ps1'
 $events = [System.Collections.Generic.List[object]]::new()
 $restoreRequired = $false
+$scenarioOnlyResources = @()
+$previousKubeconfig = $env:KUBECONFIG
+$kubeconfig = $null
+$faultApp = @{
+    'oom-killed' = 'order-service'
+    'crash-loop' = 'product-service'
+    'image-pull-backoff' = 'makeline-service'
+    'high-cpu' = 'cpu-stress-test'
+    'pending-pods' = 'resource-hog'
+    'probe-failure' = 'unhealthy-service'
+    'missing-config' = 'misconfigured-service'
+}[$Scenario]
 
 function Add-Stage {
     param([string]$Name, [string]$Status, [string]$Detail = '')
@@ -61,12 +73,23 @@ function Add-Stage {
     Write-Host "[$Status] $Name$(if ($Detail) { ": $Detail" })" -ForegroundColor $(if ($Status -eq 'passed') { 'Green' } elseif ($Status -eq 'failed') { 'Red' } else { 'Yellow' })
 }
 
+function Invoke-ScenarioKubectl {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $raw = & kubectl @Arguments 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) { return $raw }
+        if ($attempt -eq 3 -or $raw -notmatch 'no such host|connection.+refused|i/o timeout|TLS handshake timeout|context deadline exceeded') {
+            throw "kubectl $($Arguments -join ' ') failed: $($raw.Trim())"
+        }
+        Write-Warning "Temporary Kubernetes API connection failure (attempt $attempt): $($Arguments -join ' ')"
+        Start-Sleep -Seconds (5 * $attempt)
+    }
+}
+
 function Invoke-KubectlJson {
     param([Parameter(Mandatory)][string[]]$Arguments)
-    $raw = & kubectl @Arguments -o json 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) {
-        throw "kubectl $($Arguments -join ' ') failed: $($raw.Trim())"
-    }
+    $raw = Invoke-ScenarioKubectl -Arguments ($Arguments + @('-o', 'json'))
     return $raw | ConvertFrom-Json
 }
 
@@ -74,31 +97,75 @@ function Get-Evidence {
     $pods = Invoke-KubectlJson -Arguments @('get', 'pods', '-n', 'pets')
     $eventsData = Invoke-KubectlJson -Arguments @('get', 'events', '-n', 'pets', '--sort-by=.lastTimestamp')
     $deployments = Invoke-KubectlJson -Arguments @('get', 'deployments', '-n', 'pets')
-    return [pscustomobject]@{
+    $snapshot = [ordered]@{
         pods = @($pods.items | ForEach-Object {
             [pscustomobject]@{
                 name = $_.metadata.name
+                app = $_.metadata.labels.app
+                uid = $_.metadata.uid
                 phase = $_.status.phase
+                terminating = [bool]$_.metadata.deletionTimestamp
                 restarts = @($_.status.containerStatuses | ForEach-Object { $_.restartCount } | Measure-Object -Sum).Sum
                 ready = @($_.status.containerStatuses | Where-Object ready).Count
+                waitingReasons = @($_.status.containerStatuses | ForEach-Object { $_.state.waiting.reason })
+                terminationReasons = @($_.status.containerStatuses | ForEach-Object { $_.state.terminated.reason; $_.lastState.terminated.reason })
+                schedulingReason = ($_.status.conditions | Where-Object type -eq 'PodScheduled').reason
             }
         })
         deployments = @($deployments.items | ForEach-Object {
-            [pscustomobject]@{ name = $_.metadata.name; ready = $_.status.readyReplicas; desired = $_.spec.replicas }
+            [pscustomobject]@{ name = $_.metadata.name; ready = $_.status.readyReplicas; desired = $_.spec.replicas; replicas = [int]$_.status.replicas }
         })
         events = @($eventsData.items | Select-Object -Last 50 | ForEach-Object {
-            [pscustomobject]@{ reason = $_.reason; type = $_.type; message = $_.message; involvedObject = $_.involvedObject.name }
+            [pscustomobject]@{ reason = $_.reason; type = $_.type; message = $_.message; involvedObject = $_.involvedObject.name; involvedUid = $_.involvedObject.uid }
         })
     }
+
+    switch ($Scenario) {
+        'high-cpu' {
+            $metrics = @(& kubectl top pod -n pets -l app=cpu-stress-test --no-headers 2>&1)
+            if ($LASTEXITCODE -eq 0) {
+                $snapshot.cpuUsage = @($metrics | ForEach-Object {
+                    if ("$_" -match '^(\S+)\s+(\d+)m\s+\S+') {
+                        [pscustomobject]@{ pod = $Matches[1]; millicores = [int]$Matches[2] }
+                    }
+                })
+            }
+            else {
+                # Metrics Server may not have a sample for a new pod yet.
+                $snapshot.cpuMetricsError = $metrics -join ' '
+            }
+        }
+        'service-mismatch' {
+            $slices = Invoke-KubectlJson -Arguments @('get', 'endpointslices', '-n', 'pets', '-l', 'kubernetes.io/service-name=order-service')
+            $snapshot.orderEndpoints = @($slices.items.endpoints | Where-Object { $_ -and $_.conditions.ready -ne $false }).Count
+        }
+        'network-block' {
+            $result = & kubectl exec -n pets deployment/store-front -- wget -T 5 -O /dev/null http://order-service:3000/health 2>&1
+            $snapshot.orderReachable = $LASTEXITCODE -eq 0
+            $snapshot.orderProbeTimedOut = -not $snapshot.orderReachable -and ($result -join ' ') -match 'wget:.*timed out'
+            if (-not $snapshot.orderReachable) { $snapshot.orderProbeError = $result -join ' ' }
+        }
+    }
+
+    return [pscustomobject]$snapshot
 }
 
 function Test-FaultObserved {
     param([Parameter(Mandatory)]$Evidence)
+    $baselineUids = @($report.baseline.pods.uid)
+    $pods = @($Evidence.pods | Where-Object { $_.app -eq $faultApp -and -not $_.terminating -and $_.uid -notin $baselineUids })
+    $podEvents = @($Evidence.events | Where-Object { $_.involvedUid -in $pods.uid })
     switch ($Scenario) {
-        'oom-killed' { return @($Evidence.events | Where-Object { $_.reason -match 'OOM|BackOff' }).Count -gt 0 -or @($Evidence.pods | Where-Object { $_.restarts -gt 0 }).Count -gt 0 }
-        'crash-loop' { return @($Evidence.pods | Where-Object { $_.phase -ne 'Running' -or $_.restarts -gt 0 }).Count -gt 0 }
-        'image-pull-backoff' { return @($Evidence.events | Where-Object { $_.reason -match 'Failed|BackOff|ErrImagePull' }).Count -gt 0 }
-        default { return @($Evidence.pods | Where-Object { $_.phase -ne 'Running' -or $_.ready -lt 1 }).Count -gt 0 -or @($Evidence.events | Where-Object { $_.type -eq 'Warning' }).Count -gt 0 }
+        'oom-killed' { return 'OOMKilled' -in $pods.terminationReasons }
+        'crash-loop' { return 'CrashLoopBackOff' -in $pods.waitingReasons -or @($podEvents | Where-Object { $_.reason -eq 'BackOff' -and $_.message -match 'restarting failed container' }).Count -gt 0 }
+        'image-pull-backoff' { return 'ErrImagePull' -in $pods.waitingReasons -or 'ImagePullBackOff' -in $pods.waitingReasons }
+        'high-cpu' { return @($Evidence.cpuUsage | Where-Object { $_.pod -in $pods.name -and $_.millicores -ge 500 }).Count -gt 0 }
+        'pending-pods' { return 'Unschedulable' -in $pods.schedulingReason }
+        'probe-failure' { return @($podEvents | Where-Object { $_.reason -eq 'Killing' -and $_.message -match 'failed liveness probe' }).Count -gt 0 }
+        'missing-config' { return @($podEvents | Where-Object { $_.reason -in @('FailedMount', 'Failed') -and $_.message -match 'configmap.*nonexistent-configmap.*not found' }).Count -gt 0 }
+        'network-block' { return $Evidence.orderProbeTimedOut }
+        'mongodb-down' { return @($Evidence.deployments | Where-Object { $_.name -eq 'mongodb' -and $_.desired -eq 0 -and $_.replicas -eq 0 }).Count -eq 1 }
+        'service-mismatch' { return $Evidence.orderEndpoints -eq 0 }
     }
 }
 
@@ -117,13 +184,32 @@ $report = [ordered]@{
 try {
     if (-not (Test-Path $scenarioPath) -or -not (Test-Path $baselinePath)) { throw 'Scenario or baseline manifest is missing.' }
     Add-Stage -Name 'baseline' -Status 'running'
+    $clusters = @(az aks list --resource-group $ResourceGroupName --query '[].name' --output tsv --only-show-errors)
+    if ($LASTEXITCODE -ne 0 -or $clusters.Count -ne 1) { throw "Expected one AKS cluster in $ResourceGroupName; found $($clusters.Count)." }
+    $kubeconfig = New-TemporaryFile
+    az aks get-credentials --resource-group $ResourceGroupName --name $clusters[0] --file $kubeconfig.FullName --overwrite-existing | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not get AKS credentials for $($clusters[0]) in $ResourceGroupName." }
+    $env:KUBECONFIG = $kubeconfig.FullName
     $report.baseline = Get-Evidence
+    if ($Scenario -eq 'network-block' -and -not $report.baseline.orderReachable) { throw 'The order service must be reachable before applying the network policy.' }
+    if ($Scenario -eq 'service-mismatch' -and $report.baseline.orderEndpoints -eq 0) { throw 'The order service must have ready endpoints before applying the selector mismatch.' }
+    $baselineResources = @(kubectl create --dry-run=client --validate=false -n pets -f $baselinePath -o name)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate baseline manifest resources.' }
+    $scenarioResources = @(kubectl create --dry-run=client --validate=false -n pets -f $scenarioPath -o name)
+    if ($LASTEXITCODE -ne 0 -or $scenarioResources.Count -eq 0) { throw 'Could not enumerate scenario manifest resources.' }
+    $scenarioOnlyResources = @($scenarioResources | Where-Object { $_ -notin $baselineResources })
+    if ($scenarioOnlyResources.Count -gt 0) {
+        $unsupported = @($scenarioOnlyResources | Where-Object { $_ -notmatch '^(deployment\.apps|networkpolicy\.networking\.k8s\.io)/' })
+        if ($unsupported.Count -gt 0) { throw "Scenario contains resources that cannot be safely cleaned up: $($unsupported -join ', ')." }
+        $existing = @(kubectl get -n pets --ignore-not-found -o name @scenarioOnlyResources)
+        if ($LASTEXITCODE -ne 0) { throw 'Could not check for existing scenario-only resources.' }
+        if ($existing.Count -gt 0) { throw "Remove existing scenario-only resources before running this scenario: $($existing -join ', ')." }
+    }
     Add-Stage -Name 'baseline' -Status 'passed'
 
     Add-Stage -Name 'fault-injection' -Status 'running'
     $restoreRequired = $true
-    kubectl apply -f $scenarioPath | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Scenario manifest could not be applied.' }
+    Invoke-ScenarioKubectl -Arguments @('apply', '-f', $scenarioPath) | Out-Null
     Add-Stage -Name 'fault-injection' -Status 'passed'
 
     Add-Stage -Name 'fault-observation' -Status 'running'
@@ -148,8 +234,18 @@ finally {
         try {
             $activeCleanupStage = 'restore'
             Add-Stage -Name 'restore' -Status 'running'
-            kubectl apply -f $baselinePath | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Baseline manifest could not be reapplied.' }
+            $deleteError = $null
+            if ($scenarioOnlyResources.Count -gt 0) {
+                try {
+                    Invoke-ScenarioKubectl -Arguments (@('delete', '-n', 'pets', '--ignore-not-found', '--timeout=120s') + $scenarioOnlyResources) | Out-Null
+                }
+                catch {
+                    $deleteError = $_
+                    Write-Warning $deleteError.Exception.Message
+                }
+            }
+            Invoke-ScenarioKubectl -Arguments @('apply', '-f', $baselinePath) | Out-Null
+            if ($deleteError) { throw $deleteError }
             Add-Stage -Name 'restore' -Status 'passed'
 
             $activeCleanupStage = 'recovery'
@@ -162,10 +258,27 @@ finally {
                 kubectl rollout status "deployment/$deploymentName" -n pets --timeout=300s | Out-Null
                 if ($LASTEXITCODE -ne 0) { throw "Deployment $deploymentName did not recover before timeout." }
             }
-            $validationOutput = & pwsh -NoLogo -NoProfile -File $validatePath -ResourceGroupName $ResourceGroupName 2>&1 | Out-String
+            $pods = Invoke-KubectlJson -Arguments @('get', 'pods', '-n', 'pets')
+            $terminatingPods = @($pods.items | Where-Object { $_.metadata.deletionTimestamp } | ForEach-Object { "pod/$($_.metadata.name)" })
+            if ($terminatingPods.Count -gt 0) {
+                kubectl wait --for=delete -n pets --timeout=120s @terminatingPods | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "Old pods did not terminate after rollout: $($terminatingPods -join ', ')." }
+            }
+            & pwsh -NoLogo -NoProfile -File $validatePath -ResourceGroupName $ResourceGroupName
             $validationExitCode = $LASTEXITCODE
             $report.restored = Get-Evidence
             if ($validationExitCode -ne 0) { throw "Final validation failed with exit code $validationExitCode." }
+            if ($Scenario -in @('network-block', 'service-mismatch')) {
+                $recoveryDeadline = (Get-Date).AddSeconds(60)
+                while ((($Scenario -eq 'network-block' -and -not $report.restored.orderReachable) -or
+                        ($Scenario -eq 'service-mismatch' -and $report.restored.orderEndpoints -eq 0)) -and
+                    (Get-Date) -lt $recoveryDeadline) {
+                    Start-Sleep -Seconds 5
+                    $report.restored = Get-Evidence
+                }
+                if ($Scenario -eq 'network-block' -and -not $report.restored.orderReachable) { throw 'Order service did not become reachable after network policy cleanup.' }
+                if ($Scenario -eq 'service-mismatch' -and $report.restored.orderEndpoints -eq 0) { throw 'Order service endpoints were not restored.' }
+            }
             Add-Stage -Name 'recovery' -Status 'passed'
             $activeCleanupStage = $null
         }
@@ -175,6 +288,10 @@ finally {
             }
             Add-Stage -Name 'cleanup' -Status 'failed' -Detail $_.Exception.Message
         }
+    }
+    $env:KUBECONFIG = $previousKubeconfig
+    if ($kubeconfig) {
+        Remove-Item -LiteralPath $kubeconfig.FullName -Force
     }
 }
 

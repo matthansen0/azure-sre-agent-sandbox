@@ -40,7 +40,7 @@ function Invoke-DataplaneApi {
         [Parameter(Mandatory)][string]$Token
     )
 
-    $output = & curl -s -w "`n%{http_code}" -H "Authorization: Bearer $Token" $Url 2>&1
+    $output = & curl -sS --max-time 25 -w "`n%{http_code}" -H "Authorization: Bearer $Token" $Url 2>&1
     $lines = ($output -join "`n") -split "`n"
     $statusCode = 0
     [void][int]::TryParse($lines[-1].Trim(), [ref]$statusCode)
@@ -75,31 +75,27 @@ else {
     Add-Failure -Component 'Azure Monitor incident platform' -Reason 'Expected incidentManagementConfiguration.type=AzMonitor'
 }
 
-foreach ($connector in @(
-        @{ Name = 'azure-monitor'; Type = 'AzureMonitor' },
-        @{ Name = 'outlook'; Type = 'Outlook' }
-    )) {
-    $connectorUrl = "https://management.azure.com${agentId}/connectors/$($connector.Name)?api-version=2025-05-01-preview"
-    $connectorRaw = az rest --method get --url $connectorUrl --only-show-errors --output json 2>$null | Out-String
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($connectorRaw)) {
-        Add-Failure -Component "Portal connector/$($connector.Name)" -Reason 'ARM connector was not found'
-        continue
-    }
-
+$connectorUrl = "https://management.azure.com${agentId}/connectors/azure-monitor?api-version=2025-05-01-preview"
+$connectorRaw = az rest --method get --url $connectorUrl --only-show-errors --output json 2>$null | Out-String
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($connectorRaw)) {
+    Add-Failure -Component 'Portal connector/azure-monitor' -Reason 'ARM connector could not be read'
+}
+else {
     try {
         $connectorState = $connectorRaw | ConvertFrom-Json
-        if ($connectorState.properties.dataConnectorType -eq $connector.Type -and
+        if ($connectorState.properties.dataConnectorType -eq 'AzureMonitor' -and
             $connectorState.properties.provisioningState -eq 'Succeeded') {
-            Write-Host "  ✅ Portal connector/$($connector.Name)" -ForegroundColor Green
+            Write-Host '  ✅ Portal connector/azure-monitor' -ForegroundColor Green
         }
         else {
-            Add-Failure -Component "Portal connector/$($connector.Name)" -Reason 'Connector type or provisioning state did not match'
+            Add-Failure -Component 'Portal connector/azure-monitor' -Reason 'Connector type or provisioning state did not match'
         }
     }
     catch {
-        Add-Failure -Component "Portal connector/$($connector.Name)" -Reason 'ARM response was not valid JSON'
+        Add-Failure -Component 'Portal connector/azure-monitor' -Reason 'ARM response was not valid JSON'
     }
 }
+Write-Host '  ℹ️  Outlook email is optional and requires interactive portal setup.' -ForegroundColor Gray
 
 $token = az account get-access-token --resource https://azuresre.dev --query accessToken -o tsv 2>$null
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($token)) {
@@ -130,19 +126,22 @@ else {
     Add-Failure -Component "Azure Monitor action group/$actionGroupName" -Reason 'Expected action group resource was not found'
 }
 if ($RequireMicrosoftLearnMcp) {
-    $learnResponse = Invoke-DataplaneApi -Url "$agentEndpoint/api/v2/extendedAgent/connectors/microsoft-learn" -Token $token
-    if ($learnResponse.StatusCode -eq 200) {
-        Write-Host '  ✅ Microsoft Learn MCP connector' -ForegroundColor Green
-    }
-    else {
-        Add-Failure -Component 'Microsoft Learn MCP connector' -Reason "HTTP $($learnResponse.StatusCode)"
-    }
+    $checks = @(
+        @{ Name = 'Microsoft Learn MCP connector'; Path = '/api/v2/extendedAgent/connectors/microsoft-learn'; Test = {
+                param($data)
+                $data.name -eq 'microsoft-learn' -and
+                $data.properties.dataConnectorType -eq 'Mcp' -and
+                $data.properties.endpoint -eq 'https://learn.microsoft.com/api/mcp' -and
+                'microsoft-learn_microsoft_docs_search' -in $data.properties.extendedProperties.toolsVisibleToMetaAgent
+            } }
+    )
 }
 else {
+    $checks = @()
     Write-Host '  ℹ️  Microsoft Learn MCP connector verification not requested.' -ForegroundColor Gray
 }
 
-$checks = @(
+$checks += @(
     @{ Name = 'Knowledge base'; Path = '/api/v1/AgentMemory/files'; Test = { param($data) @($data.files | Where-Object { $_.isIndexed }).Count -gt 0 } },
     @{ Name = 'Custom agents'; Path = '/api/v2/extendedAgent/agents'; Test = {
             param($data)
@@ -151,24 +150,21 @@ $checks = @(
             return @($expectedNames | Where-Object { $_ -in $actualNames }).Count -eq $expectedNames.Count
         } },
     @{ Name = 'Azure Monitor connector'; Path = '/api/v2/extendedAgent/connectors/azure-monitor'; Test = { param($data) $null -ne $data } },
-    @{ Name = 'Outlook connector'; Path = '/api/v2/extendedAgent/connectors/outlook'; Test = { param($data) $null -ne $data } },
     @{ Name = 'Daily health task'; Path = '/api/v2/extendedAgent/scheduledTasks/daily-health-check'; Test = { param($data) $null -ne $data } },
     @{ Name = 'Daily RBAC/cost/network audit task'; Path = '/api/v2/extendedAgent/scheduledTasks/daily-rbac-cost-network-audit'; Test = { param($data) $null -ne $data } },
     @{ Name = 'Hourly automation health task'; Path = '/api/v2/extendedAgent/scheduledTasks/hourly-automation-health'; Test = { param($data) $null -ne $data } },
     @{ Name = 'AKS incident response filter'; Path = '/api/v1/incidentplayground/filters/aks-pod-failure-handler'; Test = {
             param($data)
+            $data.id -eq 'aks-pod-failure-handler' -and
             $data.isEnabled -eq $true -and
             $data.isDeleted -ne $true -and
             $data.handlingAgent -eq 'incident-handler' -and
             $data.agentMode -eq 'review' -and
-            $data.impactedService -eq 'pets' -and
-            $data.titleContains -eq 'Pet Store'
+            [string]::IsNullOrEmpty($data.impactedService) -and
+            (@($data.priorities | Sort-Object) -join ',') -eq 'Sev1,Sev2' -and
+            $data.titleContains -eq "alert-$WorkloadName-"
         } },
-    @{ Name = 'AKS incident response handler'; Path = '/api/v1/incidentplayground/handlers/aks-pod-failure-handler-handler'; Test = {
-            param($data)
-            $data.incidentFilterId -eq 'aks-pod-failure-handler' -and
-            @($data.incidentProcessingGuide).Count -eq 3
-        } }
+    @{ Name = 'AKS incident response handler'; Path = '/api/v2/extendedAgent/agents/incident-handler'; Test = { param($data) $data.name -eq 'incident-handler' } }
 )
 
 foreach ($check in $checks) {
@@ -189,6 +185,33 @@ foreach ($check in $checks) {
     }
     catch {
         Add-Failure -Component $check.Name -Reason 'Response was not valid JSON'
+    }
+}
+
+if ($RequireMicrosoftLearnMcp -and -not @($failures | Where-Object { $_ -like 'Microsoft Learn MCP connector:*' })) {
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        $statusResponse = Invoke-DataplaneApi -Url "$agentEndpoint/api/v2/extendedAgent/connectors/microsoft-learn/status" -Token $token
+        $statusDetail = "HTTP $($statusResponse.StatusCode)"
+        if ($statusResponse.StatusCode -eq 200) {
+            try {
+                $status = ConvertFrom-Json -InputObject $statusResponse.Body -ErrorAction Stop
+            }
+            catch {
+                $statusDetail = 'Status response was not valid JSON'
+                break
+            }
+            if ($status.healthy -eq $true -and $status.status -eq 'Connected' -and $status.details.tools -gt 0) {
+                Write-Host "  ✅ Microsoft Learn MCP connected ($($status.details.tools) tools)" -ForegroundColor Green
+                $statusDetail = $null
+                break
+            }
+            $statusDetail = "Status '$($status.status)', healthy=$($status.healthy), tools=$($status.details.tools)"
+        }
+        Start-Sleep -Seconds 5
+    } while ((Get-Date) -lt $deadline)
+    if ($statusDetail) {
+        Add-Failure -Component 'Microsoft Learn MCP connection' -Reason $statusDetail
     }
 }
 

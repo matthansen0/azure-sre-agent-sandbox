@@ -38,21 +38,15 @@ spec:
         nodepool-type: user
       containers:
         - name: stress
-          image: mcr.microsoft.com/mirror/docker/library/alpine:latest
+          image: docker.io/library/alpine:3.22.4
           # BREAKING: Infinite CPU-intensive loop
           command: ["/bin/sh"]
           args:
             - "-c"
             - |
               echo "Starting CPU stress test..."
-              while true; do
-                # CPU-intensive calculation
-                for i in $(seq 1 10000); do
-                  echo "scale=1000; 4*a(1)" | bc -l > /dev/null 2>&1 || true
-                done
-              done
+              while :; do :; done
           resources:
-            # No limits means it will try to consume as much as available
             requests:
               memory: "32Mi"
               cpu: "100m"

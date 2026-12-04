@@ -299,7 +299,11 @@ Write-Section "Observability"
 
 # Check Container Insights
 $ciDaemonset = kubectl get daemonset -n kube-system -l component=oms-agent -o json 2>$null | ConvertFrom-Json
-if ($ciDaemonset.items.Count -gt 0) {
+if ($LASTEXITCODE -ne 0) {
+    $totalChecks++
+    Write-Check "Container Insights agent status" $false "Could not query kube-system DaemonSets" | Out-Null
+}
+elseif ($ciDaemonset.items.Count -gt 0) {
     $totalChecks++
     $desired = $ciDaemonset.items[0].status.desiredNumberScheduled
     $ready = $ciDaemonset.items[0].status.numberReady
@@ -309,16 +313,26 @@ if ($ciDaemonset.items.Count -gt 0) {
 }
 else {
     # Azure Monitor Agent (newer)
-    $amaDeployment = kubectl get pods -n kube-system -l app=ama-logs -o json 2>$null | ConvertFrom-Json
-    if ($amaDeployment.items.Count -gt 0) {
+    $amaPods = kubectl get pods -n kube-system -o json 2>$null | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) {
         $totalChecks++
-        $running = ($amaDeployment.items | Where-Object { $_.status.phase -eq "Running" }).Count
-        if (Write-Check "Azure Monitor Agent running" ($running -gt 0) "$running pods") {
-            $passedChecks++
-        }
+        Write-Check "Container Insights agent status" $false "Could not query kube-system pods" | Out-Null
     }
     else {
-        Write-Host "  ℹ️  No Container Insights agent detected" -ForegroundColor Gray
+        $logsPods = @($amaPods.items | Where-Object { $_.metadata.name -like 'ama-logs-*' -and -not $_.metadata.deletionTimestamp })
+        if ($logsPods.Count -gt 0) {
+            $totalChecks++
+            $ready = @($logsPods | Where-Object {
+                $_.status.phase -eq 'Running' -and
+                @($_.status.conditions | Where-Object { $_.type -eq 'Ready' -and $_.status -eq 'True' }).Count -gt 0
+            }).Count
+            if (Write-Check "Azure Monitor Agent running" ($ready -gt 0) "$ready/$($logsPods.Count) pods ready") {
+                $passedChecks++
+            }
+        }
+        else {
+            Write-Host "  ℹ️  No Container Insights agent detected" -ForegroundColor Gray
+        }
     }
 }
 

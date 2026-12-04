@@ -4,7 +4,16 @@ api_version: azuresre.ai/v2
 kind: DataConnector
 spec:
   name: microsoft-learn
-  dataConnectorType: StreamableHttp
-  dataSource: microsoft-learn
-  serverUri: https://learn.microsoft.com/api/mcp
-  authenticationType: None
+  dataConnectorType: Mcp
+  endpoint: https://learn.microsoft.com/api/mcp
+  extendedProperties:
+    Endpoint: https://learn.microsoft.com/api/mcp
+    AuthType: None
+    selectedTools:
+      - microsoft_docs_search
+      - microsoft_docs_fetch
+      - microsoft_code_sample_search
+    toolsVisibleToMetaAgent:
+      - microsoft-learn_microsoft_docs_search
+      - microsoft-learn_microsoft_docs_fetch
+      - microsoft-learn_microsoft_code_sample_search

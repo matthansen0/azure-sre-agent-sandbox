@@ -5,8 +5,9 @@ api_version: azuresre.ai/v2
 kind: DataConnector
 spec:
   name: github-mcp
-  dataConnectorType: StreamableHttp
-  dataSource: github
-  serverUri: https://api.githubcopilot.com/mcp/
-  authenticationType: BearerToken
+  dataConnectorType: Mcp
+  endpoint: https://api.githubcopilot.com/mcp/
+  extendedProperties:
+    Endpoint: https://api.githubcopilot.com/mcp/
+    AuthType: BearerToken
   # Token is passed at runtime via -GitHubPat parameter

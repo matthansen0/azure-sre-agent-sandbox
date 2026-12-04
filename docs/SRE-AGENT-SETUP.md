@@ -236,6 +236,10 @@ The `deploy.ps1` script automatically calls `configure-sre-agent.ps1` after a su
    -GitHubBranch "main"
 ```
 
+For a lab deployed with a custom `-WorkloadName`, pass the same value to both
+configuration and verification so the response plan matches the lab's alert
+rule names.
+
 When GitHub is enabled, the script preflights repository and branch access,
 restricts agent instructions to that scope, redacts credentials from evidence,
 requires review before issue creation, and prohibits pull-request writes. The
@@ -345,7 +349,8 @@ Newly assigned Grafana roles can take several minutes — occasionally up to an
 hour — to propagate. `configure-grafana.ps1` retries a 401 for up to 10 minutes
 before failing.
 
-Container Insights is verified separately by checking ready `ama-logs` pods,
+Deployment validation checks `ama-logs` pod readiness when the agent is present.
+The separate telemetry verifier checks ready pods,
 the `ContainerInsightsExtension` DCR association, and recent `ContainerLogV2`
 and `KubePodInventory` records. The current profile intentionally uses
 `ContainerLogV2`; an empty legacy `ContainerLog` table is therefore expected.
@@ -377,29 +382,34 @@ enforce them.
 | **cluster-health-monitor** | Custom agent for proactive health checks with email reports |
 | **code-analyzer** | (GitHub only) Custom agent for source code root cause analysis |
 | **Azure Monitor** | Connector for incident detection and alerting |
-| **Outlook** | Connector for email delivery (requires portal authorization) |
+| **Outlook** | Optional email connector; set up interactively in the portal |
 | **GitHub MCP** | (Optional) Connector for searching code and creating issues |
 | **daily-health-check** | Scheduled task that runs cluster-health-monitor daily at 08:00 UTC |
 | **daily-rbac-cost-network-audit** | Read-only governance audit daily at 08:30 UTC |
 | **hourly-automation-health** | Read-only AKS and Azure Monitor health check every hour |
-| **AKS Pod Failure Handler** | Enabled Sev1/Sev2 `Pet Store` response plan routed to incident-handler in Review mode |
+| **AKS Pod Failure Handler** | Routes Sev1/Sev2 alerts with `alert-<workload>-` in their rule title to `incident-handler` in Review mode |
 
 ### Post-Configuration: Authorize Outlook
 
-The Outlook connector enables the `SendOutlookEmail` tool so agents can email you incident analysis and health reports. After the script runs:
-
-1. Open [sre.azure.com](https://sre.azure.com) → your agent → **Settings** → **Connectors**
-2. Find the **Outlook** connector and click **Authorize**
-3. Sign in with the account that should send incident emails
-4. Once authorized, agents will email findings for incidents and scheduled health checks
+Default deployments do not create or require Outlook. To enable the
+`SendOutlookEmail` tool, open [sre.azure.com](https://sre.azure.com) →
+**Build + setup** → **Extensions** → **Connectors** and follow Microsoft's
+[Outlook connector setup](https://learn.microsoft.com/azure/sre-agent/outlook-connector).
+Sign in with the sending account and select the agent's managed identity.
+Send a test email to an authorized recipient and confirm delivery before
+relying on email notifications. Without Outlook, agents report in their thread.
 
 ### Verify Incident Response
 
 The standard configuration connects Azure Monitor as the incident platform and
-creates `AKS Pod Failure Handler` automatically. In the SRE Agent portal, open
-**Builder** → **Incident response plans** and verify that the plan is **On**, uses
-`incident-handler`, matches Sev1/Sev2 alerts containing `Pet Store`, and runs in
-**Review** mode.
+creates the `aks-pod-failure-handler` plan automatically. The enabled incident
+filter routes to the `incident-handler` subagent; there is no separate handler
+resource to configure. In the SRE Agent portal, open
+**Incidents** → **Triggers & response plans** and verify that the plan is
+**On**, uses `incident-handler`, matches Sev1/Sev2 alert rule titles containing
+`alert-<workload>-`, and runs in **Review** mode. Existing plans with the
+former default `Pet Store` and `pets` filters are updated on the next run;
+other custom filters are left untouched.
 
 ### Partial Re-runs
 

@@ -18,8 +18,9 @@ spec:
          template from the knowledge base. Include structured sections for
          Summary, Impact, Timeline, Evidence, Root Cause, Remediation,
          and Action Items. Fill out EVERY section completely.
-      6. Send an email summary with your analysis, the GitHub issue link,
-         root cause, and recommended next steps using SendOutlookEmail.
+      6. If Outlook is configured and an authorized recipient is supplied,
+         send the summary and GitHub issue link using SendOutlookEmail.
+         Otherwise report in the current thread without attempting email.
          Subject line: "[SRE Agent] <severity>: <short description>"
 
       Always search memory for similar past incidents first.
