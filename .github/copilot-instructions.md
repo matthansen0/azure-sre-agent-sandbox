@@ -76,6 +76,7 @@ Located in `k8s/scenarios/`:
 | `missing-config.yaml` | ConfigMap reference | Configuration issues |
 | `mongodb-down.yaml` | Cascading dependency failure | Dependency tracing, root cause |
 | `service-mismatch.yaml` | Silent networking failure | Endpoint/selector analysis |
+| `bad-rollout.yaml` | Catalog returns HTTP 502 after a healthy rollout | Change correlation and proxy diagnosis |
 
 ## Common Operations
 
@@ -88,6 +89,7 @@ Type `menu` in the terminal to see all available commands. Key shortcuts:
 - `break-oom`, `break-crash`, `break-image` - Apply scenarios
 - `break-mongodb` - Cascading database failure
 - `break-service` - Silent networking failure
+- `break-rollout` - Store-front catalog failure after rollout
 - `fix-all` - Restore healthy state
 
 ### Deploy Infrastructure

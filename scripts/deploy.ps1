@@ -144,14 +144,14 @@ function Invoke-AzCliJson {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$Command,
+        [string[]]$Arguments,
 
         [Parameter()]
         [switch]$StreamOutput
     )
 
     # Run command and capture all output
-    $output = Invoke-Expression $Command 2>&1 | ForEach-Object {
+    $output = & az @Arguments 2>&1 | ForEach-Object {
         if ($StreamOutput) {
             Write-Host $_
         }
@@ -282,14 +282,14 @@ function Write-ResourceGroupDeploymentFailureSummary {
         [string]$Indent = '    '
     )
 
-    $operations = Invoke-AzCliJson -Command "az deployment operation group list --resource-group $ResourceGroupName --name $DeploymentName --output json"
+    $operations = Invoke-AzCliJson -Arguments @('deployment', 'operation', 'group', 'list', '--resource-group', $ResourceGroupName, '--name', $DeploymentName, '--output', 'json')
     if ($operations.ExitCode -ne 0 -or -not $operations.Json) {
         return
     }
 
     $failedOperations = @($operations.Json | Where-Object { $_.properties.provisioningState -eq 'Failed' })
     if ($failedOperations.Count -eq 0) {
-        $deployment = Invoke-AzCliJson -Command "az deployment group show --resource-group $ResourceGroupName --name $DeploymentName --output json"
+        $deployment = Invoke-AzCliJson -Arguments @('deployment', 'group', 'show', '--resource-group', $ResourceGroupName, '--name', $DeploymentName, '--output', 'json')
         if ($deployment.ExitCode -ne 0 -or -not $deployment.Json -or -not $deployment.Json.properties.error) {
             return
         }
@@ -330,7 +330,7 @@ function Write-SubscriptionDeploymentFailureSummary {
         [string]$ResourceGroupName
     )
 
-    $operations = Invoke-AzCliJson -Command "az deployment operation sub list --name $DeploymentName --output json"
+    $operations = Invoke-AzCliJson -Arguments @('deployment', 'operation', 'sub', 'list', '--name', $DeploymentName, '--output', 'json')
     if ($operations.ExitCode -ne 0 -or -not $operations.Json) {
         return
     }
@@ -365,7 +365,7 @@ function Test-AlertWorkspacePropagationFailure {
         [string]$ResourceGroupName
     )
 
-    $deployment = Invoke-AzCliJson -Command "az deployment group show --resource-group $ResourceGroupName --name deploy-alerts --output json"
+    $deployment = Invoke-AzCliJson -Arguments @('deployment', 'group', 'show', '--resource-group', $ResourceGroupName, '--name', 'deploy-alerts', '--output', 'json')
     if ($deployment.ExitCode -ne 0 -or -not $deployment.Json -or -not $deployment.Json.properties.error) {
         return $false
     }
@@ -414,7 +414,7 @@ function Get-DeletedKeyVaultConflict {
         [string]$ResourceGroupName
     )
 
-    $deployment = Invoke-AzCliJson -Command "az deployment group show --resource-group $ResourceGroupName --name deploy-keyvault --output json"
+    $deployment = Invoke-AzCliJson -Arguments @('deployment', 'group', 'show', '--resource-group', $ResourceGroupName, '--name', 'deploy-keyvault', '--output', 'json')
     if ($deployment.ExitCode -ne 0 -or -not $deployment.Json -or -not $deployment.Json.properties.error) {
         return $null
     }
@@ -424,7 +424,7 @@ function Get-DeletedKeyVaultConflict {
         return $null
     }
 
-    $operations = Invoke-AzCliJson -Command "az deployment operation group list --resource-group $ResourceGroupName --name deploy-keyvault --output json"
+    $operations = Invoke-AzCliJson -Arguments @('deployment', 'operation', 'group', 'list', '--resource-group', $ResourceGroupName, '--name', 'deploy-keyvault', '--output', 'json')
     if ($operations.ExitCode -ne 0 -or -not $operations.Json) {
         return $null
     }
@@ -924,20 +924,22 @@ $startTime = Get-Date
 
 try {
     $azLoggingArgument = if ($VerboseLogging) { '--debug' } else { '--only-show-errors' }
-    $createCmd = @(
-        "az deployment sub create",
-        "--location $Location",
-        "--template-file `"$bicepFile`"",
-        "--parameters `"$parametersFile`" location=$Location workloadName=$WorkloadName deploySreAgent=$deploySreAgentValue systemNodeVmSize=$SystemNodeVmSize userNodeVmSize=$UserNodeVmSize systemNodeCount=$SystemNodeCount userNodeCount=$UserNodeCount",
-        "--name $deploymentName",
+    $createArguments = @(
+        'deployment', 'sub', 'create',
+        '--location', $Location,
+        '--template-file', $bicepFile,
+        '--parameters', $parametersFile, "location=$Location", "workloadName=$WorkloadName",
+        "deploySreAgent=$deploySreAgentValue", "systemNodeVmSize=$SystemNodeVmSize", "userNodeVmSize=$UserNodeVmSize",
+        "systemNodeCount=$SystemNodeCount", "userNodeCount=$UserNodeCount",
+        '--name', $deploymentName,
         $azLoggingArgument,
-        "--output json"
-    ) -join ' '
+        '--output', 'json'
+    )
 
     $deployment = $null
-    $showCmd = "az deployment sub show --name $deploymentName --output json"
+    $showArguments = @('deployment', 'sub', 'show', '--name', $deploymentName, '--output', 'json')
     for ($attempt = 1; $attempt -le 2; $attempt++) {
-        $create = Invoke-AzCliJson -Command $createCmd -StreamOutput:$VerboseLogging
+        $create = Invoke-AzCliJson -Arguments $createArguments -StreamOutput:$VerboseLogging
 
         if ($create.ExitCode -eq 0) {
             if ($create.Json) {
@@ -946,7 +948,7 @@ try {
             }
 
             # Debug output can surround the JSON, so retrieve a clean result.
-            $show = Invoke-AzCliJson -Command $showCmd
+            $show = Invoke-AzCliJson -Arguments $showArguments
             if ($show.ExitCode -eq 0 -and $show.Json) {
                 $deployment = $show.Json
                 break
@@ -959,7 +961,7 @@ try {
         }
 
         # Best-effort: if a deployment record exists, pull structured error details.
-        $show = Invoke-AzCliJson -Command $showCmd
+        $show = Invoke-AzCliJson -Arguments $showArguments
         if ($show.ExitCode -eq 0 -and $show.Json) {
             $state = $show.Json.properties.provisioningState
             Write-Host "`nDeployment provisioningState: $state" -ForegroundColor Yellow
