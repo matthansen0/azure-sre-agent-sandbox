@@ -134,8 +134,7 @@ resource grafana 'Microsoft.Dashboard/grafana@2023-09-01' = {
   }
 }
 
-// Grant Grafana Monitoring Reader on the subscription
-// Note: This may need to be done via script if Bicep RBAC fails
+// Grant Grafana Monitoring Reader on the resource group.
 resource grafanaMonitoringReaderRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(grafana.id, subscription().subscriptionId, 'MonitoringReader')
   properties: {
@@ -143,6 +142,19 @@ resource grafanaMonitoringReaderRole 'Microsoft.Authorization/roleAssignments@20
       'Microsoft.Authorization/roleDefinitions',
       '43d0d8ad-25c7-4714-9337-8ba259a9fe05'
     ) // Monitoring Reader
+    principalId: grafana.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource grafanaMonitoringDataReaderRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(azureMonitorWorkspace.id, grafana.id, 'MonitoringDataReader')
+  scope: azureMonitorWorkspace
+  properties: {
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions',
+      'b0d8363b-8ddd-447d-831f-62ca05bff136'
+    ) // Monitoring Data Reader
     principalId: grafana.identity.principalId
     principalType: 'ServicePrincipal'
   }

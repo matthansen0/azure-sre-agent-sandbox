@@ -22,7 +22,7 @@ The pets e-commerce application is a multi-service application deployed on Azure
 
 | Service | Port | Persistence | Description |
 |---------|------|-------------|-------------|
-| mongodb | 27017 | PersistentVolumeClaim (Azure Managed Disk) | Primary data store for products and orders |
+| mongodb | 27017 | PersistentVolumeClaim (Azure Managed Disk) | Persistent order store |
 | rabbitmq | 5672 | In-memory | Message queue for order processing pipeline |
 
 ---
@@ -32,17 +32,14 @@ The pets e-commerce application is a multi-service application deployed on Azure
 ```
 Internet
   │
-  ├──→ store-front (8080) ──→ order-service (3000) ──→ mongodb (27017)
-  │         │                       │
-  │         │                       └──→ rabbitmq (5672)
-  │         │
-  │         └──→ product-service (3002) ──→ mongodb (27017)
+  ├──→ store-front (8080) ──→ order-service (3000) ──→ rabbitmq (5672)
+  │         └──→ product-service (3002)
   │
   ├──→ store-admin (8081) ──→ order-service, product-service, makeline-service
   │
-  │    makeline-service (3001) ──→ rabbitmq (5672) ──→ mongodb (27017)
+  │    rabbitmq (5672) ──→ makeline-service (3001) ──→ mongodb (27017)
   │
-  │    virtual-customer ──→ store-front
+  │    virtual-customer ──→ order-service
   └──  virtual-worker ──→ makeline-service
 ```
 
@@ -55,13 +52,13 @@ All resources are deployed in the `pets` namespace.
 ### Deployments
 - `mongodb` — 1 replica, attached to `mongodb-data-pvc`
 - `rabbitmq` — 1 replica, in-memory
-- `product-service` — 1 replica
-- `order-service` — 1 replica
-- `makeline-service` — 1 replica
-- `store-front` — 1 replica, type LoadBalancer (external)
-- `store-admin` — 1 replica
+- `product-service` — 2 replicas
+- `order-service` — 2 replicas
+- `makeline-service` — 2 replicas
+- `store-front` — 2 replicas, type LoadBalancer (external)
+- `store-admin` — 1 replica, type LoadBalancer (external)
 - `virtual-customer` — 1 replica
-- `virtual-worker` — 1 replica
+- `virtual-worker` — 0 replicas by default
 
 ### Services
 - `mongodb` — ClusterIP on port 27017
@@ -70,7 +67,7 @@ All resources are deployed in the `pets` namespace.
 - `order-service` — ClusterIP on port 3000
 - `makeline-service` — ClusterIP on port 3001
 - `store-front` — LoadBalancer on port 80 → 8080
-- `store-admin` — ClusterIP on port 80 → 8081
+- `store-admin` — LoadBalancer on port 80 → 8081
 
 ### Storage
 - `mongodb-data-pvc` — PersistentVolumeClaim using `managed-csi` StorageClass (Azure Managed Disk)
@@ -96,13 +93,13 @@ All resources are deployed in the `pets` namespace.
 
 | Failure | Impact | Detection |
 |---------|--------|-----------|
-| MongoDB scaled to 0 | All data-dependent services fail | product-service/order-service health checks fail |
+| MongoDB scaled to 0 | Catalog and checkout work, but queued orders are not persisted | Store Admin order list fails; makeline-service logs show MongoDB connection errors |
 | RabbitMQ down | Orders accepted but never fulfilled | makeline-service has nothing to process |
 | OOMKilled on any service | Pod restarts, request failures | Pod restart count increases, OOMKilled events |
 | Network policy blocking order-service | Orders fail, front-end errors | Connection timeout between store-front and order-service |
 | Service selector mismatch | Silent failure, zero endpoints | Service has 0 endpoints despite healthy pods |
 | Wrong image tag | Pod stuck in ImagePullBackOff | Kubelet events show image pull errors |
-| Missing ConfigMap | Pod won't start | CreateContainerConfigError |
+| Missing ConfigMap | Pod won't start | `FailedMount` or missing ConfigMap events |
 | CPU stress workload | All pods degraded | High CPU across nodes |
 | Probe misconfiguration | Unnecessary restarts | Readiness/liveness probe events |
 | Oversized resource requests | Pods stuck in Pending | Scheduler events show insufficient resources |

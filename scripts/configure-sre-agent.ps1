@@ -762,12 +762,13 @@ if (-not $SkipScheduledTasks) {
         @{
             Name = 'daily-health-check'
             Cron = '0 8 * * *'
+            Agent = 'cluster-health-monitor'
             Prompt = 'Run a comprehensive health check of the AKS cluster in the pets namespace. Check all pod statuses, recent restarts, resource utilization, and error trends. Report any issues found with severity ratings.'
         }
         @{
             Name = 'daily-rbac-cost-network-audit'
             Cron = '30 8 * * *'
-            Prompt = 'Run a read-only audit of the pets demo resource group. Review RBAC scope, estimated cost signals, network configuration, and public exposure. Report findings without making changes.'
+            Prompt = "Run a read-only audit of the '$ResourceGroupName' resource group and the pets namespace. Review lab RBAC scope, available cost signals, network configuration, and public exposure. Do not query other resource groups (including the AKS managed node resource group), request subscription-wide or on-behalf-of access, make changes, or send messages outside this thread. If a check or cost metric is unavailable at this scope, report the gap and finish the audit with the evidence you have."
         }
         @{
             Name = 'hourly-automation-health'
@@ -777,29 +778,43 @@ if (-not $SkipScheduledTasks) {
     )
 
     foreach ($task in $scheduledTasks) {
+        $taskPath = "/api/v2/extendedAgent/scheduledTasks/$($task.Name)"
+        $properties = @{
+            cronExpression = $task.Cron
+            agentPrompt    = $task.Prompt
+            agentMode      = 'review'
+            status         = 'Active'
+        }
+        if ($task.Agent) { $properties.agent = $task.Agent }
         $taskBody = @{
             name       = $task.Name
             type       = "ScheduledTask"
-            properties = @{
-                cronExpression = $task.Cron
-                agentPrompt    = $task.Prompt
-                agentName      = "cluster-health-monitor"
-                enabled        = $true
-            }
+            properties = $properties
         } | ConvertTo-Json -Depth 5 -Compress
 
         $resp = Invoke-DataplaneApi `
             -Method PUT `
-            -Path "/api/v2/extendedAgent/scheduledTasks/$($task.Name)" `
+            -Path $taskPath `
             -Body $taskBody `
             -Token $token
 
-        if ($resp.StatusCode -eq 202 -or $resp.StatusCode -eq 200) {
-            Write-Host "  ✅ Scheduled task '$($task.Name)' created" -ForegroundColor Green
-        }
-        else {
+        if (-not (Test-SuccessStatus -StatusCode $resp.StatusCode)) {
             Add-ConfigurationFailure -Component "Scheduled task/$($task.Name)" -Reason "HTTP $($resp.StatusCode)"
+            continue
         }
+
+        $readback = Invoke-DataplaneApi -Method GET -Path $taskPath -Token $token
+        if ($readback.StatusCode -ne 200) {
+            Add-ConfigurationFailure -Component "Scheduled task/$($task.Name)" -Reason "Read-back returned HTTP $($readback.StatusCode)"
+            continue
+        }
+        $actual = ($readback.Body | ConvertFrom-Json).properties
+        if ($actual.agentMode -ne 'review' -or $actual.cronExpression -ne $task.Cron -or $actual.agentPrompt -ne $task.Prompt -or
+            ($task.Agent -and $actual.agent -ne $task.Agent)) {
+            Add-ConfigurationFailure -Component "Scheduled task/$($task.Name)" -Reason 'Review mode, schedule, prompt, or subagent did not persist. Check the task under Automation.'
+            continue
+        }
+        Write-Host "  ✅ Scheduled task '$($task.Name)' verified in Review mode" -ForegroundColor Green
     }
 }
 else {

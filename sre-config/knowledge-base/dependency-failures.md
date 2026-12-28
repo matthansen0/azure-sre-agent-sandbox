@@ -10,10 +10,10 @@ Diagnose cascading failures caused by backend dependency outages in the pets e-c
 |---------|------|-------------|
 | store-front | Customer web UI | order-service, product-service |
 | store-admin | Admin dashboard | order-service, product-service, makeline-service |
-| order-service | Accepts orders, writes to DB and queue | mongodb, rabbitmq |
-| product-service | Serves product catalog | mongodb |
-| makeline-service | Processes orders from queue | mongodb, rabbitmq |
-| virtual-customer | Simulates orders | store-front |
+| order-service | Accepts orders and publishes them to the queue | rabbitmq |
+| product-service | Serves the product catalog | No MongoDB dependency |
+| makeline-service | Consumes queued orders and stores them in MongoDB | mongodb, rabbitmq |
+| virtual-customer | Simulates orders | order-service |
 | virtual-worker | Simulates order processing | makeline-service |
 | mongodb | Primary data store | PersistentVolumeClaim (mongodb-data-pvc) |
 | rabbitmq | Message queue | In-memory |
@@ -42,7 +42,7 @@ When multiple services report errors simultaneously, the root cause is usually a
 
 | Pattern | Root Cause |
 |---------|-----------|
-| order-service, product-service, makeline-service all failing | MongoDB is down |
+| Catalog and checkout work, but retrieving orders fails and the queue backs up | Check MongoDB and makeline-service |
 | order-service failing, makeline-service idle | RabbitMQ is down |
 | Only one service failing | Isolated issue (see pod-failures runbook) |
 
@@ -51,9 +51,9 @@ When multiple services report errors simultaneously, the root cause is usually a
 ## Step 2: MongoDB Down
 
 **Symptoms:**
-- order-service, product-service, makeline-service return errors or fail health checks
-- store-front loads but shows empty catalog or can't place orders
-- MongoDB pod has 0 replicas or is in CrashLoopBackOff
+- The catalog can work and checkout can return HTTP 201 while Store Admin times out or returns an error retrieving orders.
+- makeline-service pods can stay Ready even though MongoDB connections fail.
+- The `mongodb` deployment can be scaled to 0, or its pods may be unhealthy.
 
 **Diagnostic steps:**
 1. Check MongoDB pod status:
@@ -67,7 +67,7 @@ When multiple services report errors simultaneously, the root cause is usually a
    ```
 3. Check logs of dependent services for connection errors:
    ```bash
-   kubectl logs -l app=order-service -n pets --tail=10 | grep -i "mongo\|connection\|error"
+   kubectl logs -l app=makeline-service -n pets --tail=50 | grep -Ei 'mongo|connection|error'
    ```
 4. Query Log Analytics for the timeline:
    ```kql
@@ -88,7 +88,9 @@ When multiple services report errors simultaneously, the root cause is usually a
   ```bash
   kubectl apply -f k8s/base/application.yaml
   ```
-- Dependent services should auto-recover once MongoDB is available
+- Verify that the Store Admin order list recovers and the same order placed
+  during the outage is available for fulfillment. The automatic worker is
+  disabled by default.
 
 ---
 

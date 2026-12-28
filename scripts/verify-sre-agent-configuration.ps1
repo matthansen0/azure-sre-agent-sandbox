@@ -150,9 +150,15 @@ $checks += @(
             return @($expectedNames | Where-Object { $_ -in $actualNames }).Count -eq $expectedNames.Count
         } },
     @{ Name = 'Azure Monitor connector'; Path = '/api/v2/extendedAgent/connectors/azure-monitor'; Test = { param($data) $null -ne $data } },
-    @{ Name = 'Daily health task'; Path = '/api/v2/extendedAgent/scheduledTasks/daily-health-check'; Test = { param($data) $null -ne $data } },
-    @{ Name = 'Daily RBAC/cost/network audit task'; Path = '/api/v2/extendedAgent/scheduledTasks/daily-rbac-cost-network-audit'; Test = { param($data) $null -ne $data } },
-    @{ Name = 'Hourly automation health task'; Path = '/api/v2/extendedAgent/scheduledTasks/hourly-automation-health'; Test = { param($data) $null -ne $data } },
+    @{ Name = 'Daily health task in Review mode'; Path = '/api/v2/extendedAgent/scheduledTasks/daily-health-check'; Test = {
+            param($data) $data.properties.agentMode -eq 'review' -and $data.properties.agent -eq 'cluster-health-monitor'
+        } },
+    @{ Name = 'Daily RBAC/cost/network audit task in Review mode'; Path = '/api/v2/extendedAgent/scheduledTasks/daily-rbac-cost-network-audit'; Test = {
+            param($data) $data.properties.agentMode -eq 'review'
+        } },
+    @{ Name = 'Hourly automation health task in Review mode'; Path = '/api/v2/extendedAgent/scheduledTasks/hourly-automation-health'; Test = {
+            param($data) $data.properties.agentMode -eq 'review'
+        } },
     @{ Name = 'AKS incident response filter'; Path = '/api/v1/incidentplayground/filters/aks-pod-failure-handler'; Test = {
             param($data)
             $data.id -eq 'aks-pod-failure-handler' -and

@@ -16,6 +16,7 @@ A step-by-step walkthrough for deploying the demo environment, exploring the hea
 - [Lab 2: MongoDB Down — Cascading Dependency Failure](#lab-2-mongodb-down--cascading-dependency-failure)
 - [Lab 3: Service Mismatch — The Silent Killer](#lab-3-service-mismatch--the-silent-killer)
 - [Bonus: Automated Incident Response with Outlook](#bonus-automated-incident-response-with-outlook)
+- [Bonus: Investigate Pending Pods from Grafana (Preview)](#bonus-investigate-pending-pods-from-grafana-preview)
 - [Explore More Scenarios](#explore-more-scenarios)
 - [Cleanup](#cleanup)
 
@@ -229,7 +230,9 @@ Try:
 - _"What memory limits should I set for order-service?"_
 - _"Can you increase the memory limit for order-service to 256Mi?"_
 
-SRE Agent has write access (Contributor + AKS Cluster Admin) and can patch the deployment directly.
+The lab uses Review mode. Inspect the proposed deployment change before
+approving it. A recommendation in chat is not an executed action. If the agent
+doesn't present an approval request, use the manual recovery below.
 
 ### Step 5 — Fix It (Manual)
 
@@ -267,18 +270,20 @@ This scales the MongoDB deployment to 0 replicas. The database disappears, but t
 
 ### Step 2 — Observe the Cascade
 
-Watch the effects unfold over 1–2 minutes:
+Check the deployment and try opening the order list in Store Admin:
 
 ```bash
-kgp
+kubectl get deployment mongodb makeline-service -n pets
 ```
 
 You'll notice:
-- **MongoDB** — 0/0 pods (scaled to zero)
-- **makeline-service** — starts failing health checks, restarts
-- **Everything else** — still Running (store-front loads, products display)
+- **MongoDB** — 0/0 replicas (scaled to zero)
+- **makeline-service** — requests for orders fail, even if its pods are Ready
+- **Store Front** — still loads and displays products
 
-The subtle part: *the store front looks fine*. You can browse products. But try placing an order — it goes into the RabbitMQ queue and never gets fulfilled.
+The subtle part: *the store front looks fine*. You can browse products and place
+an order, but the Store Admin order list may time out or return an error. The
+order stays in RabbitMQ until makeline-service can write it to MongoDB.
 
 Check makeline-service health:
 
@@ -297,7 +302,7 @@ Start broad and let the agent investigate:
 3. **Root cause:** _"Trace the dependency chain — what broke first?"_
 
 **What to look for in the response:**
-- SRE Agent discovers makeline-service is failing health checks
+- SRE Agent checks why makeline-service fails to retrieve orders
 - It traces the dependency to MongoDB
 - It identifies that MongoDB has 0 replicas
 - It recommends scaling MongoDB back to 1 replica
@@ -307,7 +312,9 @@ Start broad and let the agent investigate:
 
 - _"Scale the mongodb deployment back to 1 replica"_
 
-SRE Agent should execute the scale operation directly.
+If the agent presents an approval request, verify that it scales only `mongodb`
+in `pets` back to one replica before approving it. If no approval request appears,
+use the manual recovery below.
 
 ### Step 5 — Verify Recovery
 
@@ -315,7 +322,10 @@ SRE Agent should execute the scale operation directly.
 kgp
 ```
 
-Watch mongodb start, then makeline-service stabilize. Orders queued in RabbitMQ during the outage should start getting fulfilled.
+Watch MongoDB start and makeline-service stabilize. In Store Admin, find the
+same order you placed during the outage and complete it. The default lab has
+the automatic worker scaled to zero, so recovery makes the order available for
+fulfillment; it doesn't mark it complete.
 
 ### Step 6 — Fix All (If Needed)
 
@@ -383,6 +393,10 @@ This is where SRE Agent's depth of investigation shines. Start vague:
 
 - _"Fix the selector on the order-service Service to match the pods"_
 
+Check that an approval request targets only `spec.selector.app` on the
+`order-service` Service in `pets`, changing it to `order-service`. If the agent
+only describes the patch, use `fix-all` to recover and then verify checkout.
+
 ### Step 5 — Verify Recovery
 
 ```bash
@@ -431,6 +445,49 @@ The body includes root cause analysis, affected resources, evidence collected, a
 
 ---
 
+## Bonus: Investigate Pending Pods from Grafana (Preview)
+
+Use the existing AKS dashboard to investigate a scheduling failure without
+leaving Grafana. This integration is optional and is **not** enabled by the lab
+deployment. Follow Microsoft's [Grafana integration guide](https://learn.microsoft.com/azure/managed-grafana/how-to-integrate-with-sre-agent)
+to connect the agent to the Standard-tier workspace, enable the integration in
+the Azure portal, and grant each user the required Grafana and SRE Agent access.
+Use a Viewer connector for this read-only investigation. Enabling the
+integration alone does not create the connector or role assignments.
+
+1. Open the `SRE Lab - AKS Overview` dashboard, select the `pets` namespace,
+   and confirm the baseline. Open the SRE Agent pane from the dashboard toolbar.
+2. Create the pending-pods scenario:
+
+   ```bash
+   kubectl apply -f k8s/scenarios/pending-pods.yaml
+   kubectl get pods -n pets -l app=resource-hog
+   ```
+
+3. Allow time for metrics to arrive. Ask the agent: "Which panels show unusual
+   values in this time range? Investigate why pods are pending in the pets
+   namespace; cite the evidence and propose a fix without making changes."
+   Compare the answer with the **Pods pending** panel and Kubernetes events:
+
+   ```bash
+   kubectl describe pods -n pets -l app=resource-hog
+   ```
+
+4. Remove only the scenario deployment and check recovery:
+
+   ```bash
+   kubectl delete deployment resource-hog -n pets
+   kubectl get pods -n pets -l app=resource-hog
+   ```
+
+5. Once metrics refresh, ask the agent to verify recovery against the dashboard
+   and distinguish observed evidence from uncertainty. Do not treat a successful
+   deletion or an agent response alone as proof that metrics have recovered.
+
+The integration and its availability are preview features. The dashboard reads
+through Grafana's data sources; any agent actions use the agent's own permissions
+and approval settings. See the [announcement](https://techcommunity.microsoft.com/blog/appsonazureblog/introducing-azure-sre-agent-in-azure-managed-grafana-the-dashboard-as-command-ce/4575039).
+
 ## Explore More Scenarios
 
 Once you're comfortable with the three labs above, try the other breakable scenarios:
@@ -473,7 +530,9 @@ This deletes the resource group and everything in it (AKS, ACR, Key Vault, SRE A
 ## Tips and Troubleshooting
 
 - **Type `menu`** to see all available commands at any time
-- **Use `fix-all`** between scenarios to restore the healthy baseline
+- **Use `fix-all`** between scenarios to reapply the baseline. Use
+  `fix-network` or `fix-extras` to remove scenario-only resources that aren't
+  part of the baseline.
 - **Wait 30–60 seconds** after applying a break scenario before asking SRE Agent — give the failure time to manifest
 - **Start with open-ended prompts** — SRE Agent's investigation is more impressive when it discovers the issue rather than being told what to look for
 - **Check pod events** if you want to verify what's happening before asking SRE Agent: `kubectl describe pod <pod-name> -n pets`
