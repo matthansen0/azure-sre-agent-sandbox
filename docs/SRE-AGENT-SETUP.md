@@ -4,13 +4,16 @@ This guide walks you through setting up Azure SRE Agent to work with the demo la
 
 ## What is Azure SRE Agent?
 
-Azure SRE Agent (Preview) is an AI-powered site reliability engineering automation tool that helps you:
+Azure SRE Agent is an AI-powered site reliability engineering automation tool that helps you:
 
 - **Diagnose issues** in Azure resources using natural language
 - **Investigate incidents** across AKS, App Service, Container Apps, and more
 - **Run remediation actions** to fix common problems
 - **Create scheduled tasks** for proactive monitoring
 - **Integrate with external tools** like Grafana, PagerDuty, and ServiceNow
+
+Azure SRE Agent is generally available; individual integrations and the resource
+API used by this lab may be in preview.
 
 ## Prerequisites
 
@@ -70,8 +73,14 @@ The SRE Agent needs access to your Azure resources to diagnose and **remediate**
 ```powershell
 .\scripts\configure-rbac.ps1 `
     -ResourceGroupName "rg-srelab-eastus2" `
-    -SreAgentPrincipalId "<sre-agent-object-id>"
+    -SreAgentPrincipalId "<sre-agent-object-id>" `
+    -LabScopeOnly
 ```
+
+`-LabScopeOnly` prevents the script from granting the agent subscription-wide
+Reader and limits Grafana's Monitoring Reader role to the lab resource group.
+Without it, the script grants both roles at subscription scope. For deployment,
+the equivalent option is `deploy.ps1 -LabScopedRbac`.
 
 ### Permissions Granted to SRE Agent
 
@@ -80,7 +89,7 @@ The script assigns these roles to enable both **diagnosis AND remediation**:
 | Scope | Role | What It Allows |
 |-------|------|----------------|
 | **Resource Group** | Contributor | Read/write access to all resources |
-| **Subscription** | Reader | Broader context for diagnosis |
+| **Subscription** | Reader | Broader context for diagnosis (omitted with `-LabScopeOnly`) |
 | **AKS Cluster** | AKS Cluster Admin Role | kubectl access to cluster |
 | **AKS Cluster** | AKS RBAC Cluster Admin | Full Kubernetes RBAC permissions |
 | **AKS Cluster** | AKS Contributor Role | Scale nodes, update cluster config |
@@ -190,14 +199,22 @@ Once connected, you can interact with SRE Agent using natural language:
 ### Scheduled Tasks
 
 The standard deployment creates daily health, daily RBAC/cost/network audit, and
-hourly automation-health tasks. To create additional diagnosis tasks:
+hourly automation-health tasks in Review mode. The daily health task uses the
+`cluster-health-monitor` subagent. The audit reports unavailable cost or
+network data as a gap rather than asking for broader access. To create
+additional diagnosis tasks:
 
-1. Go to **Subagent builder** in SRE Agent
-2. Click **Create scheduled task**
+1. Go to **Automation** in SRE Agent
+2. Select **Create** > **Scheduled task**
 3. Configure:
    - **Name**: "Daily AKS Health Check"
    - **Schedule**: "Every day at 9 AM" (or use cron: `0 9 * * *`)
    - **Prompt**: "Check the health of my AKS cluster and report any issues"
+
+If an older deployment's `daily-health-check` has no response subagent and
+reconfiguration doesn't update it, check **Response subagent** in **Automation**.
+If the change won't save, create a replacement task and pause the old one to
+preserve its execution history.
 
 ### Incident Triggers
 
@@ -314,14 +331,15 @@ Inspect, pause, resume, or clean up the profile with:
 .\scripts\manage-azure-monitor-profile.ps1 -ResourceGroupName "rg-srelab-eastus2"
 .\scripts\manage-azure-monitor-profile.ps1 -ResourceGroupName "rg-srelab-eastus2" -Pause
 .\scripts\manage-azure-monitor-profile.ps1 -ResourceGroupName "rg-srelab-eastus2" -Resume
-.\scripts\manage-azure-monitor-profile.ps1 -ResourceGroupName "rg-srelab-eastus2" -RunNow -TaskName hourly-automation-health
 .\scripts\manage-azure-monitor-profile.ps1 -ResourceGroupName "rg-srelab-eastus2" -Cleanup -ConfirmCleanup
 ```
 
 Pass `-WorkloadName` when the lab was deployed with a non-default workload name.
 
-`-RunNow` reports exit code `2` when the current SRE Agent API does not expose
-an immediate scheduled-task endpoint.
+`-Pause` and `-Resume` manage the daily audit and hourly automation-health tasks,
+not the daily health check or the alert rules. Use `-WhatIf` to preview the
+changes. Immediate execution is not supported (`-RunNow` returns exit code `2`);
+check the run history under **Automation** after the next scheduled run.
 
 ### Grafana Dashboard
 
@@ -362,10 +380,10 @@ deployment configures Grafana and SRE Agent before waiting on that final gate.
 The local governance contract in `sre-config/governance/review-profile.yaml` is
 disabled by default and keeps Review mode, explicit approval for writes, secret
 redaction, and `pets`/demo-resource-group scope as the intended policy. Validate
-it with:
+it with Python 3 and PyYAML, then run the live capability report:
 
 ```powershell
-.\scripts\validate-sre-agent-governance.py
+python3 ./scripts/validate-sre-agent-governance.py
 .\scripts\report-sre-agent-capabilities.ps1 -ResourceGroupName "rg-srelab-eastus2"
 ```
 

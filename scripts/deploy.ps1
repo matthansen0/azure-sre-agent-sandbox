@@ -30,6 +30,9 @@
 .PARAMETER SkipRbac
     Skip RBAC role assignments (useful if subscription policies block them)
 
+.PARAMETER LabScopedRbac
+    Limit RBAC assignments made by the configuration script to the lab resource group
+
 .PARAMETER SkipSreAgent
     Skip Azure SRE Agent deployment and deploy only the core lab infrastructure
 
@@ -104,6 +107,9 @@ param(
 
     [Parameter()]
     [switch]$SkipRbac,
+
+    [Parameter()]
+    [switch]$LabScopedRbac,
 
     [Parameter()]
     [switch]$SkipSreAgent,
@@ -1081,6 +1087,7 @@ if (-not $SkipRbac) {
     if (Test-Path $rbacScript) {
         $rbacParams = @{
             ResourceGroupName = $resourceGroupName
+            LabScopeOnly      = $LabScopedRbac
         }
 
         if ($currentUserPrincipalId) {

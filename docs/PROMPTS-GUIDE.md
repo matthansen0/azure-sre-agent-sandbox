@@ -98,7 +98,7 @@ Start here when the cluster is healthy to show SRE Agent's baseline capabilities
 | Stage | Prompt |
 |-------|--------|
 | **Open-ended** | "The app is up but orders aren't going through. What's wrong?" |
-| **Direct** | "Why is makeline-service failing health checks?" |
+| **Direct** | "Why can't makeline-service fetch orders even though its pods are Ready?" |
 | **Follow-up** | "Is MongoDB running? What depends on it?" |
 | **Root cause** | "Trace the dependency chain — what broke first?" |
 | **Action** | "Scale the mongodb deployment back to 1 replica" |

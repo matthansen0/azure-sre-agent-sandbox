@@ -140,6 +140,13 @@ Container Insights uses the current `ContainerLogV2` profile and verifies the
 monitoring agent, DCR association, log records, and Kubernetes inventory before
 deployment is considered ready.
 
+For an optional dashboard-side investigation, see the
+[Grafana integration demo](docs/LAB-GUIDE.md#bonus-investigate-pending-pods-from-grafana-preview).
+The integration is in preview and requires separate connector, access, and
+portal configuration; it is not enabled by the deployment.
+
+For repeatable live validation of the lab, see the [end-to-end test playbook](AGENTS.md).
+
 ## 🔧 Available Scenarios
 
 | Scenario | Description | SRE Agent Diagnoses |
@@ -174,12 +181,31 @@ deployment is considered ready.
 | `.\scripts\run-demo-scenario.ps1 -ResourceGroupName <rg> -Scenario bad-rollout` | Verify a catalog regression and recovery across store-front revisions |
 | `.\scripts\destroy.ps1 -ResourceGroupName <rg>` | Tear down all infrastructure |
 
+### Inspect SRE Agent from the Terminal (Preview)
+
+Install the [official `az sre` extension](https://github.com/microsoft/sre-agent/tree/main/cli#install)
+if you want to inspect the lab without opening the portal. These commands are
+read-only and use your existing Azure CLI login:
+
+```bash
+az sre agent show -g rg-srelab-eastus2 -n sre-srelab --query properties.actionConfiguration.mode -o tsv
+az sre automation scheduled-task list --name sre-srelab -g rg-srelab-eastus2 --query '[].{name:name,mode:properties.value.agentMode,state:properties.value.status}' -o table
+az sre response-plan list --agent-name sre-srelab -g rg-srelab-eastus2 --query '[].name' -o tsv
+```
+
+Use the [SRE Agent portal](https://sre.azure.com) for investigations and
+approval decisions. The CLI extension isn't required to deploy the lab.
+
+### Deployment Parameters
+
 **Deploy script parameters:**
 - `-Location`: [Supported Azure SRE Agent regions](https://learn.microsoft.com/azure/sre-agent/supported-regions) - Default: `eastus2`
 - `-WorkloadName`: Resource prefix - Default: `srelab`
 - `-SystemNodeVmSize` / `-UserNodeVmSize`: AKS node VM sizes - Default: `Standard_D2s_v5`
 - `-SystemNodeCount` / `-UserNodeCount`: Initial AKS node counts - Defaults: `2` / `3`
 - `-SkipRbac`: Skip RBAC assignments if subscription policies block them
+- `-LabScopedRbac`: Limit additional agent and Grafana RBAC assignments to the
+  lab resource group instead of granting subscription-wide Reader roles
 - `-WhatIf`: Preview deployment without making changes
 - `-VerboseLogging`: Stream Azure CLI debug output during deployment
 - `-Yes`: Skip confirmation prompts (non-interactive mode)
@@ -246,7 +272,8 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 **⚠️ Important Notes:**
 
-- SRE Agent is currently in **Preview**
+- Azure SRE Agent is generally available; individual capabilities and the
+  resource API used by this lab may be in preview
 - Deploy in a [supported Azure SRE Agent region](https://learn.microsoft.com/azure/sre-agent/supported-regions) available to your subscription
 - AKS cluster must **NOT** be a private cluster for SRE Agent to access
 - Firewall must allow `*.azuresre.ai`

@@ -266,7 +266,7 @@ kubectl apply -f k8s/scenarios/network-block.yaml
 **What to observe:**
 ```bash
 # Test connectivity from store-front
-kubectl exec -n pets deploy/store-front -- curl -s order-service:3000/health
+kubectl exec -n pets deploy/store-front -- wget -T 5 -O /dev/null http://order-service:3000/health
 # Should timeout or fail
 ```
 
@@ -289,7 +289,7 @@ kubectl delete networkpolicy deny-order-service -n pets
 **What happens:**
 - Deploys service referencing non-existent ConfigMap
 - Pod can't start because referenced config doesn't exist
-- Shows ContainerCreateError
+- Pods can remain in `ContainerCreating`; the events identify the missing ConfigMap
 
 **How to break:**
 ```bash
@@ -323,8 +323,9 @@ kubectl delete deployment misconfigured-service -n pets
 
 **What happens:**
 - Scales MongoDB deployment to 0 replicas (database goes offline)
-- makeline-service can't connect to MongoDB, starts failing health checks
-- Orders can still be placed (queued in RabbitMQ) but never get fulfilled
+- makeline-service can't connect to MongoDB, even if its health checks still pass
+- Checkout still accepts orders into RabbitMQ, but Store Admin can't list them
+  until makeline-service can persist them to MongoDB
 - This is the most realistic scenario: requires tracing a dependency chain
 
 **How to break:**
@@ -337,16 +338,16 @@ kubectl apply -f k8s/scenarios/mongodb-down.yaml
 # MongoDB has 0 replicas
 kubectl get deployment mongodb -n pets
 
-# makeline-service becomes unhealthy
-kubectl get pods -n pets -l app=makeline-service
+# makeline-service cannot read MongoDB, even if its pods are Ready
+kubectl logs -n pets -l app=makeline-service --tail=50
 
-# Orders queue up in RabbitMQ but never complete
+# Orders remain in RabbitMQ during the outage
 kubectl exec -n pets deploy/rabbitmq -- rabbitmqctl list_queues
 ```
 
 **SRE Agent prompts:**
 - "The app is up but orders aren't going through. What's wrong?"
-- "Why is makeline-service failing health checks?"
+- "Why can't makeline-service fetch orders?"
 - "Trace the dependency chain — what broke first?"
 - "Scale the mongodb deployment back to 1 replica"
 
@@ -354,6 +355,9 @@ kubectl exec -n pets deploy/rabbitmq -- rabbitmqctl list_queues
 ```bash
 kubectl apply -f k8s/base/application.yaml
 ```
+
+After recovery, find the order you placed during the outage in Store Admin and
+complete it manually. The automatic worker is disabled in the baseline.
 
 ---
 

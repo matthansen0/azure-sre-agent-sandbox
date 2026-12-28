@@ -134,13 +134,11 @@ Diagnose and remediate network connectivity issues in the AKS cluster running th
 ## Dependency Map
 
 ```
-store-front ──→ order-service ──→ mongodb
-    │                │
-    └──→ product-service ──→ mongodb
-              │
-              └──→ rabbitmq
-                      │
-            makeline-service ──→ mongodb
+store-front ──→ order-service ──→ rabbitmq
+    └──→ product-service
+
+store-admin ──→ makeline-service ──→ mongodb
+                      └──→ rabbitmq (consumes orders)
 ```
 
 When investigating connectivity issues, trace the dependency chain to determine which link is broken.

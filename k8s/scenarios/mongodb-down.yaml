@@ -2,9 +2,9 @@
 # SCENARIO 9: MongoDB Down - Cascading Dependency Failure
 # =============================================================================
 # This scenario scales MongoDB to 0 replicas, simulating a database outage.
-# Since makeline-service depends on MongoDB for order storage, it will start
-# failing health checks and become unavailable. Orders can still be placed
-# (they queue in RabbitMQ) but are never fulfilled.
+# Store Admin cannot retrieve orders, even when makeline-service pods remain
+# Ready. Checkout still accepts orders into RabbitMQ; after recovery those
+# orders become available for fulfillment in Store Admin.
 #
 # This is the most realistic scenario because it requires SRE Agent to trace
 # the dependency chain: makeline-service → MongoDB → scaled to 0.

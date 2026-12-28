@@ -20,6 +20,9 @@
 .PARAMETER CurrentUserPrincipalId
     Object ID of the current user for admin access
 
+.PARAMETER LabScopeOnly
+    Avoid subscription-wide assignments and scope Grafana monitoring to the lab resource group.
+
 .EXAMPLE
     .\configure-rbac.ps1 -ResourceGroupName "rg-srelab-eastus2"
 
@@ -36,7 +39,10 @@ param(
     [string]$SreAgentPrincipalId,
 
     [Parameter()]
-    [string]$CurrentUserPrincipalId
+    [string]$CurrentUserPrincipalId,
+
+    [Parameter()]
+    [switch]$LabScopeOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -201,13 +207,14 @@ if ($SreAgentPrincipalId) {
         -PrincipalType "ServicePrincipal" `
         -Description "Contributor for SRE Agent (read/write access to resources)"
     
-    # Reader on subscription for broader context
-    Set-RoleAssignment `
-        -Scope "/subscriptions/$subscriptionId" `
-        -RoleDefinition "Reader" `
-        -PrincipalId $SreAgentPrincipalId `
-        -PrincipalType "ServicePrincipal" `
-        -Description "Reader for SRE Agent at subscription level"
+    if (-not $LabScopeOnly) {
+        Set-RoleAssignment `
+            -Scope "/subscriptions/$subscriptionId" `
+            -RoleDefinition "Reader" `
+            -PrincipalId $SreAgentPrincipalId `
+            -PrincipalType "ServicePrincipal" `
+            -Description "Reader for SRE Agent at subscription level"
+    }
     
     # AKS-specific roles for Kubernetes operations (restart pods, scale, etc.)
     if ($aksCluster) {
@@ -312,8 +319,9 @@ if ($grafana) {
     Write-Host "`n  📌 Grafana Access:" -ForegroundColor Cyan
     $grafanaPrincipalId = $grafana.identity.principalId
     
+    $grafanaMonitoringScope = if ($LabScopeOnly) { "/subscriptions/$subscriptionId/resourceGroups/$ResourceGroupName" } else { "/subscriptions/$subscriptionId" }
     Set-RoleAssignment `
-        -Scope "/subscriptions/$subscriptionId" `
+        -Scope $grafanaMonitoringScope `
         -RoleDefinition "Monitoring Reader" `
         -PrincipalId $grafanaPrincipalId `
         -PrincipalType "ServicePrincipal" `
